@@ -16,8 +16,13 @@ public class MatchManager : MonoBehaviour
     public bool playAgainstComputer = true;
     public TeamTagging.Team computerTeam = TeamTagging.Team.Red;
 
+    [Tooltip("How well the computer's outfield players aim and choose moves")]
     [Range(0f, 1f)]
     public float computerSkill = 0.6f;
+
+    [Tooltip("How quickly and accurately the computer's keeper reacts to shots")]
+    [Range(0f, 1f)]
+    public float computerKeeperSkill = 0.35f;
 
     [Header("Kick Off")]
     // Kicks off the first half - the other team starts the second

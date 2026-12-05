@@ -23,7 +23,7 @@ public class ComputerPlayer : MonoBehaviour
     public float ballRollPerSpeed = 2f;
 
     [Header("Tactics")]
-    public float shootingRange = 13f;
+    public float shootingRange = 16f;
 
     private class Piece
     {
@@ -41,6 +41,7 @@ public class ComputerPlayer : MonoBehaviour
         public Vector3 direction;
         public float power;
         public float score;
+        public float distance;
     }
 
     private readonly List<Piece> outfield = new List<Piece>();
@@ -57,6 +58,11 @@ public class ComputerPlayer : MonoBehaviour
     private bool busy;
     private Plan best;
 
+    // The keeper's view of a shot coming at his goal
+    private bool shotTracked;
+    private float shotTimer;
+    private float shotMisjudge;
+
     bool Active =>
         MatchManager.Instance != null &&
         MatchManager.Instance.playAgainstComputer &&
@@ -65,7 +71,11 @@ public class ComputerPlayer : MonoBehaviour
 
     TeamTagging.Team MyTeam => MatchManager.Instance.computerTeam;
 
+    // Outfield players
     float Skill => Mathf.Clamp01(MatchManager.Instance.computerSkill);
+
+    // The keeper has his own setting so the two can be balanced
+    float KeeperSkill => Mathf.Clamp01(MatchManager.Instance.computerKeeperSkill);
 
     void Start()
     {
@@ -183,10 +193,12 @@ public class ComputerPlayer : MonoBehaviour
             if (BallPathBlocked(ballPos, target))
                 value -= 2f;
 
-            Consider(ballPos, target, 13f, value, null);
+            // About the fastest a hit ball can go
+            Consider(ballPos, target, 11f, value, null);
         }
 
-        // Option 2: pass to a team-mate further forward
+        // Option 2: pass to a team-mate - forward is best,
+        // sideways will do
         foreach (Piece mate in outfield)
         {
             if (mate.team != MyTeam)
@@ -196,7 +208,7 @@ public class ComputerPlayer : MonoBehaviour
             float gain = (matePos.x - ballPos.x) * forward;
             float distance = Flat(matePos - ballPos).magnitude;
 
-            if (gain < 1f || distance < 3f || distance > 16f)
+            if (gain < -1f || distance < 3f || distance > 16f)
                 continue;
 
             if (BallPathBlocked(ballPos, matePos))
@@ -204,7 +216,7 @@ public class ComputerPlayer : MonoBehaviour
 
             float ballSpeed = distance / ballRollPerSpeed + 1.5f;
 
-            Consider(ballPos, matePos, ballSpeed, 1f + gain * 0.12f, mate);
+            Consider(ballPos, matePos, ballSpeed, 0.6f + gain * 0.12f, mate);
         }
 
         // Option 3: push the ball on towards goal
@@ -215,15 +227,151 @@ public class ComputerPlayer : MonoBehaviour
 
         Consider(ballPos, push, 5f, 0.5f, null);
 
+        // Option 4: run straight through the ball. Anyone with a clear
+        // run at it can do this, so the computer always has a real move.
+        ConsiderStraightHits(ballPos, goal, halfWidth, forward, toGoal);
+
         if (best != null &&
             best.piece.flick.FlickFromCode(
-                AddAimError(best.direction),
+                AddAimError(best.direction, best.distance),
                 AddPowerError(best.power)))
         {
             return;
         }
 
         FallbackFlick(ballPos);
+    }
+
+    // Each player's simplest option: run straight at the ball, which
+    // sends it on the same way. Worth more the more it heads at goal,
+    // worth less if it would go out or run into an opponent.
+    void ConsiderStraightHits(
+        Vector3 ballPos,
+        Vector3 goal,
+        float halfWidth,
+        float forward,
+        float toGoal)
+    {
+        Vector3 toGoalDirection = Flat(goal - ballPos).normalized;
+
+        foreach (Piece piece in outfield)
+        {
+            if (piece.team != MyTeam || AtTouchLimit(piece))
+                continue;
+
+            Vector3 pos = piece.Position;
+            Vector3 toBall = Flat(ballPos - pos);
+            float centreDistance = toBall.magnitude;
+
+            if (centreDistance < 0.01f)
+                continue;
+
+            Vector3 direction = toBall / centreDistance;
+
+            float distance = Mathf.Max(
+                centreDistance - (playerRadius + ballRadius),
+                0.05f);
+
+            if (distance > 18f)
+                continue;
+
+            bool touching =
+                centreDistance < playerRadius + ballRadius + 0.05f;
+
+            if (PathBlocked(piece, pos, direction,
+                    touching ? 1.2f : distance, touching))
+            {
+                continue;
+            }
+
+            // Would it go in?
+            bool onTarget = false;
+
+            if (toGoal < shootingRange &&
+                Mathf.Abs(direction.x) > 0.01f &&
+                Mathf.Sign(direction.x) == forward)
+            {
+                float t = (goal.x - ballPos.x) / direction.x;
+                float crossZ = ballPos.z + direction.z * t;
+
+                onTarget = Mathf.Abs(crossZ - goal.z) < halfWidth - 0.4f;
+            }
+
+            float ballSpeed = onTarget ? 11f : 7f;
+
+            float value = onTarget
+                ? 2.5f + (shootingRange - toGoal) * 0.12f
+                : Vector3.Dot(direction, toGoalDirection) * 0.9f;
+
+            value -= OutOfPlayPenalty(ballPos, direction, ballSpeed, goal, halfWidth);
+
+            if (!onTarget &&
+                BallPathBlocked(ballPos, ballPos + direction * 6f))
+            {
+                value -= 1f;
+            }
+
+            float power = StrikePower(
+                piece, distance, ballSpeed, 1f, out bool cannotReach);
+
+            float score =
+                2f -
+                distance * 0.2f -
+                (cannotReach ? 3f : 0f) +
+                value;
+
+            if (best == null || score > best.score)
+            {
+                best = new Plan
+                {
+                    piece = piece,
+                    direction = direction,
+                    power = power,
+                    score = score,
+                    distance = distance
+                };
+            }
+        }
+    }
+
+    // Would the ball roll out of play going this way?
+    // (Into their goal is fine, near our own goal is worst.)
+    float OutOfPlayPenalty(
+        Vector3 ballPos,
+        Vector3 direction,
+        float ballSpeed,
+        Vector3 goal,
+        float halfWidth)
+    {
+        BallBoundaries lines = BallBoundaries.Instance;
+
+        if (lines == null)
+            return 0f;
+
+        Vector3 end =
+            ballPos +
+            direction * Mathf.Min(ballSpeed * ballRollPerSpeed, 18f);
+
+        if (end.z < lines.topTouchlineZ + 0.5f ||
+            end.z > lines.bottomTouchlineZ - 0.5f)
+        {
+            return 1.5f;
+        }
+
+        if (end.x < lines.blueGoalLineX ||
+            end.x > lines.redGoalLineX)
+        {
+            bool theirEnd = Mathf.Sign(end.x) == Mathf.Sign(goal.x);
+
+            if (!theirEnd)
+                return 3f;
+
+            return Mathf.Abs(end.z - goal.z) < halfWidth
+                ? 0f
+                : 1.2f;
+        }
+
+        return 0f;
     }
 
     // Finds the best player to send the ball to target, and keeps
@@ -245,7 +393,8 @@ public class ComputerPlayer : MonoBehaviour
                 continue;
 
             if (!PlanStrike(piece, ballPos, target, ballSpeed,
-                    out Vector3 direction, out float power, out float score))
+                    out Vector3 direction, out float power,
+                    out float score, out float distance))
             {
                 continue;
             }
@@ -259,7 +408,8 @@ public class ComputerPlayer : MonoBehaviour
                     piece = piece,
                     direction = direction,
                     power = power,
-                    score = score
+                    score = score,
+                    distance = distance
                 };
             }
         }
@@ -275,11 +425,13 @@ public class ComputerPlayer : MonoBehaviour
         float ballSpeed,
         out Vector3 direction,
         out float power,
-        out float score)
+        out float score,
+        out float distance)
     {
         direction = Vector3.zero;
         power = 0f;
         score = 0f;
+        distance = 0f;
 
         Vector3 pos = piece.Position;
         Vector3 ballDirection = Flat(target - ballPos).normalized;
@@ -303,9 +455,10 @@ public class ComputerPlayer : MonoBehaviour
             if (PathBlocked(piece, pos, direction, 1.2f, true))
                 return false;
 
-            power = Mathf.Min(
-                ballSpeed / ballSpeedShare * piece.body.mass,
-                piece.flick.maxPower);
+            distance = 0.05f;
+
+            power = StrikePower(
+                piece, distance, ballSpeed, 1f, out _);
 
             score = 1.5f;
 
@@ -316,7 +469,7 @@ public class ComputerPlayer : MonoBehaviour
             ballPos - ballDirection * (playerRadius + ballRadius);
 
         Vector3 toHit = Flat(hitPoint - pos);
-        float distance = toHit.magnitude;
+        distance = toHit.magnitude;
 
         if (distance < 0.05f)
         {
@@ -331,7 +484,7 @@ public class ComputerPlayer : MonoBehaviour
         // How far off a straight-on hit this is
         float cut = Vector3.Angle(direction, ballDirection);
 
-        if (cut > 65f || distance > 16f)
+        if (cut > 70f || distance > 18f)
             return false;
 
         if (PathBlocked(piece, pos, direction, distance, false))
@@ -341,26 +494,43 @@ public class ComputerPlayer : MonoBehaviour
         float straightness =
             Mathf.Max(Mathf.Cos(cut * Mathf.Deg2Rad), 0.4f);
 
+        power = StrikePower(
+            piece, distance, ballSpeed, straightness,
+            out bool cannotReach);
+
+        // Nearer players are much less likely to miss
+        score =
+            straightness * 2f -
+            distance * 0.2f -
+            (cannotReach ? 3f : 0f);
+
+        return true;
+    }
+
+    // How hard to flick this player so it reaches the ball fast enough
+    // to send it off at ballSpeed - capped at the player's max power.
+    // cannotReach: it wouldn't even get to the ball with real pace.
+    float StrikePower(
+        Piece piece,
+        float distance,
+        float ballSpeed,
+        float straightness,
+        out bool cannotReach)
+    {
+        float maxLaunch = piece.flick.maxPower / piece.body.mass;
+        float damping = piece.body.linearDamping;
+
         float arriveSpeed =
             ballSpeed / (ballSpeedShare * straightness);
 
-        float launch = LaunchSpeed(
-            distance,
-            arriveSpeed,
-            piece.body.linearDamping);
+        float launch = Mathf.Min(
+            LaunchSpeed(distance, arriveSpeed, damping),
+            maxLaunch);
 
-        power = launch * piece.body.mass;
+        cannotReach =
+            LaunchSpeed(distance, 3f, damping) > maxLaunch;
 
-        bool cannotReach = power > piece.flick.maxPower * 1.05f;
-
-        power = Mathf.Min(power, piece.flick.maxPower);
-
-        score =
-            straightness * 2f -
-            distance * 0.12f -
-            (cannotReach ? 1.5f : 0f);
-
-        return true;
+        return launch * piece.body.mass;
     }
 
     // Last resort: hit the ball with the nearest player.
@@ -481,7 +651,7 @@ public class ComputerPlayer : MonoBehaviour
             chosen.flick.maxPower);
 
         if (!chosen.flick.FlickFromCode(
-                AddAimError(chosenDirection),
+                AddAimError(chosenDirection, chosenDistance),
                 AddPowerError(power)))
         {
             turns.SkipDefensiveFlick();
@@ -543,7 +713,7 @@ public class ComputerPlayer : MonoBehaviour
                 keeperFlick.maxPower);
 
             if (!keeperFlick.FlickFromCode(
-                    AddAimError(direction),
+                    AddAimError(direction, 1f),
                     AddPowerError(power)))
             {
                 GiveUpRestart();
@@ -620,7 +790,7 @@ public class ComputerPlayer : MonoBehaviour
             taker.flick.maxPower);
 
         if (!taker.flick.FlickFromCode(
-                AddAimError(aimDirection),
+                AddAimError(aimDirection, 1f),
                 AddPowerError(takerPower)))
         {
             GiveUpRestart();
@@ -647,13 +817,17 @@ public class ComputerPlayer : MonoBehaviour
 
     // ---------------- Keeper ----------------
 
-    // Slides the computer's keeper to cover shots
+    // Slides the computer's keeper to cover shots - like a person
+    // would: a moment to react, a bit of misjudgement, and a sensible
+    // speed. All three get better with Computer Keeper Skill.
     void DriveKeeper()
     {
         GoalkeeperController keeper = KeeperOf(MyTeam);
 
         if (keeper == null || keeper.goalKickMode)
             return;
+
+        float skill = KeeperSkill;
 
         Vector3 ballPos = ball.transform.position;
 
@@ -664,23 +838,49 @@ public class ComputerPlayer : MonoBehaviour
 
         float keeperX = keeper.transform.position.x;
 
-        // Normally drift towards the ball's side of the goal
-        float targetZ = ballPos.z * 0.5f;
-
-        // Ball heading our way: get to where it will cross the line
         bool comingAtUs =
             Mathf.Abs(velocity.x) > 0.5f &&
             Mathf.Sign(velocity.x) == Mathf.Sign(keeperX - ballPos.x);
 
+        float targetZ;
+
         if (comingAtUs)
         {
+            // New shot: decide how badly he'll misjudge it
+            if (!shotTracked)
+            {
+                shotTracked = true;
+                shotTimer = 0f;
+                shotMisjudge =
+                    Random.Range(-1f, 1f) *
+                    Mathf.Lerp(2f, 0.4f, skill);
+            }
+
+            shotTimer += Time.deltaTime;
+
+            // Still reacting - he hasn't moved yet
+            if (shotTimer < Mathf.Lerp(0.5f, 0.15f, skill))
+                return;
+
+            // Where he thinks the ball will cross the line
             float time = (keeperX - ballPos.x) / velocity.x;
-            targetZ = ballPos.z + velocity.z * time;
+
+            targetZ =
+                ballPos.z +
+                velocity.z * time +
+                shotMisjudge;
+        }
+        else
+        {
+            shotTracked = false;
+
+            // No shot: drift towards the ball's side of the goal
+            targetZ = ballPos.z * 0.5f;
         }
 
         keeper.SlideTowards(
             targetZ,
-            Mathf.Lerp(0.5f, 1.25f, Skill));
+            Mathf.Lerp(0.4f, 1f, skill));
     }
 
     // ---------------- Helpers ----------------
@@ -897,9 +1097,17 @@ public class ComputerPlayer : MonoBehaviour
                Mathf.Log((a + damping * fromSpeed) / (a + damping * toSpeed));
     }
 
-    Vector3 AddAimError(Vector3 direction)
+    // Aim error, measured as how far sideways the player is off when
+    // it reaches the ball - that's what makes a flick miss or send the
+    // ball the wrong way. A fixed angle would make long flicks miss far
+    // too often, so the angle shrinks with distance.
+    Vector3 AddAimError(Vector3 direction, float distance)
     {
-        float maxError = Mathf.Lerp(9f, 1.5f, Skill);
+        float sideways = Mathf.Lerp(0.3f, 0.03f, Skill);
+
+        float maxError =
+            Mathf.Atan2(sideways, Mathf.Max(distance, 1f)) *
+            Mathf.Rad2Deg;
 
         return Quaternion.AngleAxis(
             Random.Range(-maxError, maxError),
