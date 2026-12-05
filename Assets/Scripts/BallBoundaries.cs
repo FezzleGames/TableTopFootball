@@ -61,6 +61,14 @@ public class BallBoundaries : MonoBehaviour
         if (restartTriggered)
             return;
 
+        // After a foul the ball is coming back for a free kick,
+        // so going out of play doesn't count
+        if (TurnManager.Instance != null &&
+            TurnManager.Instance.FoulPending)
+        {
+            return;
+        }
+
         Vector3 pos = transform.position;
 
         bool overTouchline =

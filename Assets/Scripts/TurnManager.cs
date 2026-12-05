@@ -28,6 +28,11 @@ public class TurnManager : MonoBehaviour
     public float settleSpeed = 0.2f;
     public float maxMoveTime = 5f;
 
+    [Header("Fouls")]
+    // After a foul, play runs on this long at most before the
+    // whistle: everything stops and the ball goes back to the spot
+    public float foulWhistleDelay = 1.5f;
+
     [Header("State (read only)")]
     public Phase phase = Phase.Paused;
     public TeamTagging.Team attackingTeam = TeamTagging.Team.Blue;
@@ -42,8 +47,21 @@ public class TurnManager : MonoBehaviour
     private float moveTimer;
     private float stillTimer;
 
+    // A foul during the flick that's playing out
+    private bool foulPending;
+    private Vector3 foulSpot;
+    private TeamTagging.Team freeKickTeam;
+    private float foulTimer;
+
+    // The current attack is a free kick (for the on-screen text)
+    private bool freeKick;
+
     private Rigidbody[] bodies;
     private BallController ball;
+
+    // Goals and the ball going out don't count after a foul -
+    // the ball is brought back for the free kick instead
+    public bool FoulPending => foulPending;
 
     public TeamTagging.Team TeamToAct =>
         phase == Phase.Defend
@@ -103,6 +121,9 @@ public class TurnManager : MonoBehaviour
 
         moveTimer += Time.deltaTime;
 
+        if (foulPending)
+            foulTimer += Time.deltaTime;
+
         if (EverythingStill())
             stillTimer += Time.deltaTime;
         else
@@ -112,7 +133,11 @@ public class TurnManager : MonoBehaviour
             moveTimer > 0.4f &&
             stillTimer > 0.25f;
 
-        if (settled || moveTimer > maxMoveTime)
+        bool foulWhistle =
+            foulPending &&
+            foulTimer > foulWhistleDelay;
+
+        if (settled || foulWhistle || moveTimer > maxMoveTime)
         {
             StopEverything();
             ResolveFlick();
@@ -190,6 +215,7 @@ public class TurnManager : MonoBehaviour
         flickWasDefensive = phase == Phase.Defend;
 
         restartPending = false;
+        ClearFoul();
 
         phase = Phase.Moving;
 
@@ -202,6 +228,7 @@ public class TurnManager : MonoBehaviour
     {
         attackingTeam = team;
         restartPending = true;
+        ClearFoul();
 
         if (phase == Phase.Paused)
             return;
@@ -217,6 +244,7 @@ public class TurnManager : MonoBehaviour
 
         attackingTeam = team;
         restartPending = false;
+        ClearFoul();
 
         BeginPhase(Phase.Attack);
     }
@@ -224,6 +252,7 @@ public class TurnManager : MonoBehaviour
     public void PauseTurns()
     {
         EndFlick();
+        ClearFoul();
 
         phase = Phase.Paused;
         turnNumber++;
@@ -252,14 +281,94 @@ public class TurnManager : MonoBehaviour
 
         attackingTeam = team;
         restartPending = false;
+        ClearFoul();
 
         BeginPhase(Phase.Attack);
+    }
+
+    // Called by the ball the moment a flicked player first touches it
+    public void OnFlickTouchedBall(
+        PlayerTurnTracker tracker,
+        Vector3 ballPosition)
+    {
+        if (phase != Phase.Moving ||
+            foulPending ||
+            tracker == null ||
+            tracker != flickedTracker)
+        {
+            return;
+        }
+
+        if (flickWasDefensive)
+        {
+            // A defensive flick must not touch the ball:
+            // free kick to the attackers
+            CallFoul(
+                attackingTeam,
+                ballPosition,
+                "DEFENSIVE FLICK TOUCHED THE BALL");
+        }
+        else if (tracker.touchFoulThisTurn)
+        {
+            CallFoul(
+                Other(flickedTeam),
+                ballPosition,
+                "TOO MANY TOUCHES IN A ROW");
+        }
+    }
+
+    void CallFoul(
+        TeamTagging.Team freeKickTo,
+        Vector3 spot,
+        string reason)
+    {
+        foulPending = true;
+        foulSpot = spot;
+        freeKickTeam = freeKickTo;
+        foulTimer = 0f;
+
+        string team = freeKickTo.ToString().ToUpper();
+
+        Debug.Log(
+            "FOUL - " + reason +
+            " - FREE KICK TO " + team);
+
+        if (UIManager.Instance != null)
+        {
+            UIManager.Instance.ShowRestartBanner(
+                "FOUL! FREE KICK TO " + team);
+        }
+    }
+
+    void ClearFoul()
+    {
+        foulPending = false;
+        freeKick = false;
     }
 
     // ---------------- Working out what happens next ----------------
 
     void ResolveFlick()
     {
+        freeKick = false;
+
+        // Foul: the ball goes back to where it happened and
+        // the fouled team takes a free kick from there
+        if (foulPending)
+        {
+            foulPending = false;
+
+            EndFlick();
+
+            PlaceBallForFreeKick(foulSpot);
+
+            attackingTeam = freeKickTeam;
+            freeKick = true;
+
+            BeginPhase(Phase.Attack);
+            return;
+        }
+
         bool touched =
             flickedTracker != null &&
             flickedTracker.hitBallThisTurn;
@@ -374,6 +483,74 @@ public class TurnManager : MonoBehaviour
         return true;
     }
 
+    // Puts the ball back on the foul spot, still, and moves any
+    // player standing on that spot just far enough out of the way
+    void PlaceBallForFreeKick(Vector3 spot)
+    {
+        if (ball == null)
+            return;
+
+        if (bodies == null)
+            FindBodies();
+
+        Rigidbody ballBody = ball.GetComponent<Rigidbody>();
+
+        ball.transform.position = spot;
+
+        if (ballBody != null)
+        {
+            ballBody.linearVelocity = Vector3.zero;
+            ballBody.angularVelocity = Vector3.zero;
+        }
+
+        ball.ResetTouchStreak();
+
+        Collider ballCollider = ball.GetComponent<Collider>();
+
+        float ballRadius =
+            ballCollider != null
+            ? ballCollider.bounds.extents.x
+            : 0.2f;
+
+        foreach (Rigidbody body in bodies)
+        {
+            if (body == null || body == ballBody)
+                continue;
+
+            Collider playerCollider = body.GetComponent<Collider>();
+
+            float playerRadius =
+                playerCollider != null
+                ? playerCollider.bounds.extents.x
+                : 0.3f;
+
+            Vector3 playerPos = body.transform.position;
+            Vector3 away = playerPos - spot;
+            away.y = 0f;
+
+            float clearance = playerRadius + ballRadius + 0.05f;
+
+            if (away.magnitude >= clearance)
+                continue;
+
+            Vector3 direction =
+                away.sqrMagnitude > 0.0001f
+                ? away.normalized
+                : Vector3.right;
+
+            Vector3 moved = spot + direction * clearance;
+            moved.y = playerPos.y;
+
+            body.transform.position = moved;
+            body.linearVelocity = Vector3.zero;
+            body.angularVelocity = Vector3.zero;
+        }
+
+        Debug.Log(
+            "BALL BACK ON THE FOUL SPOT - FREE KICK TO " +
+            freeKickTeam.ToString().ToUpper());
+    }
+
     // Stops any slow drifting so the next turn starts from rest
     void StopEverything()
     {
@@ -413,8 +590,11 @@ public class TurnManager : MonoBehaviour
             switch (phase)
             {
                 case Phase.Attack:
-                    return restartPending
-                        ? name + " " + RestartName()
+                    if (restartPending)
+                        return name + " " + RestartName();
+
+                    return freeKick
+                        ? name + " FREE KICK"
                         : name + " TO PLAY";
 
                 case Phase.Defend:

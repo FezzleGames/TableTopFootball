@@ -51,6 +51,15 @@ public class BallController : MonoBehaviour
         if (flickTouch)
         {
             RegisterFlickTouch(tracker);
+
+            // Lets the turn system spot a foul right here, so the
+            // ball can be brought back to this spot for the free kick
+            if (TurnManager.Instance != null)
+            {
+                TurnManager.Instance.OnFlickTouchedBall(
+                    tracker,
+                    transform.position);
+            }
         }
         else if ((tracker != null || teamTag != null) &&
                  tracker != touchStreakPlayer)

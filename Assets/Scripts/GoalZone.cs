@@ -12,6 +12,14 @@ public class GoalZone : MonoBehaviour
         if (!other.CompareTag("Ball"))
             return;
 
+        // A foul came first, so the goal doesn't count - the
+        // ball is brought back for the free kick instead
+        if (TurnManager.Instance != null &&
+            TurnManager.Instance.FoulPending)
+        {
+            return;
+        }
+
         Debug.Log("GOAL!");
 
         if (MatchManager.Instance != null)

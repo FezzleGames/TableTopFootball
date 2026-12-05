@@ -241,12 +241,8 @@ public class ComputerPlayer : MonoBehaviour
                 continue;
 
             // Don't make the same player touch it a 4th time in a row
-            if (ball.touchStreakPlayer != null &&
-                ball.touchStreakPlayer == piece.tracker &&
-                ball.touchStreakCount >= ball.maxConsecutiveTouches)
-            {
+            if (AtTouchLimit(piece))
                 continue;
-            }
 
             if (!PlanStrike(piece, ballPos, target, ballSpeed,
                     out Vector3 direction, out float power, out float score))
@@ -291,6 +287,31 @@ public class ComputerPlayer : MonoBehaviour
         if (ballDirection == Vector3.zero)
             return false;
 
+        // Already up against the ball: a flick can only push it
+        // straight away from this player, so only do that when it
+        // sends the ball roughly where we want
+        Vector3 toBall = Flat(ballPos - pos);
+
+        if (toBall.magnitude < playerRadius + ballRadius + 0.05f)
+        {
+            direction = toBall.normalized;
+
+            if (Vector3.Angle(direction, ballDirection) > 25f)
+                return false;
+
+            // Someone right behind the ball would stop the push
+            if (PathBlocked(piece, pos, direction, 1.2f, true))
+                return false;
+
+            power = Mathf.Min(
+                ballSpeed / ballSpeedShare * piece.body.mass,
+                piece.flick.maxPower);
+
+            score = 1.5f;
+
+            return true;
+        }
+
         Vector3 hitPoint =
             ballPos - ballDirection * (playerRadius + ballRadius);
 
@@ -313,7 +334,7 @@ public class ComputerPlayer : MonoBehaviour
         if (cut > 65f || distance > 16f)
             return false;
 
-        if (PathBlocked(piece, pos, direction, distance))
+        if (PathBlocked(piece, pos, direction, distance, false))
             return false;
 
         // A glancing hit passes on less speed
@@ -352,7 +373,8 @@ public class ComputerPlayer : MonoBehaviour
 
         foreach (Piece piece in outfield)
         {
-            if (piece.team != MyTeam)
+            // Never use a player who'd be making a 4th touch in a row
+            if (piece.team != MyTeam || AtTouchLimit(piece))
                 continue;
 
             float distance = Flat(ballPos - piece.Position).magnitude;
@@ -431,7 +453,7 @@ public class ComputerPlayer : MonoBehaviour
 
             Vector3 direction = toBlock / distance;
 
-            if (PathBlocked(piece, pos, direction, distance))
+            if (PathBlocked(piece, pos, direction, distance, false))
                 continue;
 
             if (distance < chosenDistance)
@@ -737,12 +759,22 @@ public class ComputerPlayer : MonoBehaviour
         return new Vector3(goal.x, 0f, goal.z + side * offset);
     }
 
-    // Would something block this player's slide to the ball?
+    // Has this player already touched the ball the most times in a row?
+    bool AtTouchLimit(Piece piece)
+    {
+        return ball.touchStreakPlayer != null &&
+               ball.touchStreakPlayer == piece.tracker &&
+               ball.touchStreakCount >= ball.maxConsecutiveTouches;
+    }
+
+    // Would something block this player's slide? ignoreBall is for
+    // a player already against the ball, who means to push it.
     bool PathBlocked(
         Piece piece,
         Vector3 from,
         Vector3 direction,
-        float distance)
+        float distance,
+        bool ignoreBall)
     {
         float length = distance - 0.1f;
 
@@ -773,7 +805,12 @@ public class ComputerPlayer : MonoBehaviour
 
             // Would clip the ball before reaching the right spot
             if (body == ballRb)
+            {
+                if (ignoreBall)
+                    continue;
+
                 return true;
+            }
 
             if (body.GetComponent<PlayerFlick>() != null)
                 return true;
