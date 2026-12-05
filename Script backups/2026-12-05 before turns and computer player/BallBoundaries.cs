@@ -1,0 +1,339 @@
+using UnityEngine;
+
+public class BallBoundaries : MonoBehaviour
+{
+    public static BallBoundaries Instance;
+
+    [Header("Goal Lines")]
+    public float blueGoalLineX = -22.60f;
+    public float redGoalLineX = 22.60f;
+
+    [Header("Touchlines")]
+    public float topTouchlineZ = -17.4f;
+    public float bottomTouchlineZ = 17.4f;
+
+    [Header("Goal Kick Spots")]
+    public Vector3 blueGoalKickSpot =
+        new Vector3(-17.844f, 0.145f, -0.133f);
+
+    public Vector3 redGoalKickSpot =
+        new Vector3(17.88f, 0.145f, -0.133f);
+
+    [Header("Corner Spots")]
+    public Vector3 redTopCorner =
+        new Vector3(21.65f, 0.145f, 16.21f);
+
+    public Vector3 redBottomCorner =
+        new Vector3(21.65f, 0.145f, -16.29f);
+
+    public Vector3 blueTopCorner =
+        new Vector3(-21.53f, 0.145f, 16.19f);
+
+    public Vector3 blueBottomCorner =
+        new Vector3(-21.53f, 0.145f, -16.32f);
+
+    private Rigidbody rb;
+    private BallController ballController;
+
+    private RigidbodyConstraints normalConstraints;
+
+    private bool restartTriggered = false;
+
+    void Awake()
+    {
+        // Set up in Awake so other scripts can
+        // use this from their own Start()
+        Instance = this;
+
+        rb = GetComponent<Rigidbody>();
+        ballController = GetComponent<BallController>();
+
+        normalConstraints = rb.constraints;
+    }
+
+    void FixedUpdate()
+    {
+        if (restartTriggered)
+            return;
+
+        Vector3 pos = transform.position;
+
+        bool overTouchline =
+            pos.z < topTouchlineZ ||
+            pos.z > bottomTouchlineZ;
+
+        bool overBlueGoalLine =
+            pos.x < blueGoalLineX;
+
+        bool overRedGoalLine =
+            pos.x > redGoalLineX;
+
+        if (!overTouchline &&
+            !overBlueGoalLine &&
+            !overRedGoalLine)
+        {
+            return;
+        }
+
+        restartTriggered = true;
+
+        StopBall();
+
+        ballController.ResetTouchStreak();
+
+        string lastTeam =
+            ballController.lastTouchTeam;
+
+        // Safety net: nobody we know touched it last, so no
+        // restart can be given. Put the ball back just inside
+        // the lines and play on, instead of freezing the game.
+        if (lastTeam != "Red" &&
+            lastTeam != "Blue")
+        {
+            transform.position =
+                new Vector3(
+                    Mathf.Clamp(pos.x, blueGoalLineX + 0.5f, redGoalLineX - 0.5f),
+                    pos.y,
+                    Mathf.Clamp(pos.z, topTouchlineZ + 0.5f, bottomTouchlineZ - 0.5f));
+
+            Debug.LogWarning(
+                "BALL OUT BUT NO LAST TOUCH - PLAY ON");
+
+            ResumePlay();
+
+            return;
+        }
+
+        string otherTeam =
+            lastTeam == "Red"
+            ? "Blue"
+            : "Red";
+
+        // TOUCHLINES - throw-in to the other team
+        if (overTouchline)
+        {
+            pos.x = Mathf.Clamp(pos.x, blueGoalLineX, redGoalLineX);
+            pos.z = Mathf.Clamp(pos.z, topTouchlineZ, bottomTouchlineZ);
+
+            transform.position = pos;
+
+            AwardThrowIn(otherTeam);
+
+            return;
+        }
+
+        // BLUE GOAL LINE
+        if (overBlueGoalLine)
+        {
+            if (lastTeam == "Blue")
+            {
+                AwardCorner(
+                    "Red",
+                    pos.z >= 0
+                    ? blueTopCorner
+                    : blueBottomCorner);
+            }
+            else
+            {
+                AwardGoalKick(
+                    "Blue",
+                    blueGoalKickSpot);
+            }
+
+            return;
+        }
+
+        // RED GOAL LINE
+        if (lastTeam == "Red")
+        {
+            AwardCorner(
+                "Blue",
+                pos.z >= 0
+                ? redTopCorner
+                : redBottomCorner);
+        }
+        else
+        {
+            AwardGoalKick(
+                "Red",
+                redGoalKickSpot);
+        }
+    }
+
+    void AwardThrowIn(string team)
+    {
+        if (!SetUpRestartTaker(
+            transform.position,
+            team))
+        {
+            return;
+        }
+
+        if (RestartManager.Instance != null)
+        {
+            RestartManager.Instance
+                .StartThrowIn(team);
+        }
+
+        if (UIManager.Instance != null)
+        {
+            UIManager.Instance.ShowRestartBanner(
+                "THROW-IN TO " + team.ToUpper());
+        }
+
+        Debug.Log(
+            "THROW-IN TO " + team.ToUpper());
+    }
+
+    void AwardCorner(
+        string team,
+        Vector3 cornerSpot)
+    {
+        transform.position = cornerSpot;
+
+        if (!SetUpRestartTaker(
+            cornerSpot,
+            team))
+        {
+            return;
+        }
+
+        if (RestartManager.Instance != null)
+        {
+            RestartManager.Instance
+                .StartCorner(team);
+        }
+
+        if (UIManager.Instance != null)
+        {
+            UIManager.Instance.ShowRestartBanner(
+                "CORNER TO " + team.ToUpper());
+        }
+
+        Debug.Log(
+            "CORNER TO " + team.ToUpper());
+    }
+
+    void AwardGoalKick(
+        string team,
+        Vector3 goalKickSpot)
+    {
+        transform.position = goalKickSpot;
+
+        GoalkeeperController keeper =
+            FindKeeper(team);
+
+        // Safety net: no keeper to take it, so play on
+        if (keeper == null)
+        {
+            Debug.LogWarning(
+                "NO " + team.ToUpper() +
+                " KEEPER FOUND - PLAY ON");
+
+            ResumePlay();
+
+            return;
+        }
+
+        keeper.EnableGoalKickMode();
+
+        FreezeBall();
+
+        if (RestartManager.Instance != null)
+        {
+            RestartManager.Instance
+                .StartGoalKick(team);
+        }
+
+        if (UIManager.Instance != null)
+        {
+            UIManager.Instance.ShowRestartBanner(
+                "GOAL KICK TO " + team.ToUpper());
+        }
+
+        Debug.Log(
+            "GOAL KICK TO " + team.ToUpper());
+    }
+
+    // Picks and places the player who takes a throw-in or
+    // corner. If nobody can take it, plays on rather than
+    // leaving the game stuck.
+    bool SetUpRestartTaker(
+        Vector3 restartSpot,
+        string team)
+    {
+        GameObject taker =
+            ClosestPlayerFinder.SelectRestartTaker(
+                restartSpot,
+                team);
+
+        if (taker == null)
+        {
+            Debug.LogWarning(
+                "NO " + team.ToUpper() +
+                " RESTART TAKER FOUND - PLAY ON");
+
+            ResumePlay();
+
+            return false;
+        }
+
+        FreezeBall();
+
+        return true;
+    }
+
+    // Finds a team's keeper by its scripts rather than its
+    // name, so renaming the keepers can't break goal kicks
+    GoalkeeperController FindKeeper(string team)
+    {
+        GoalkeeperController[] keepers =
+            FindObjectsByType<GoalkeeperController>();
+
+        foreach (GoalkeeperController keeper in keepers)
+        {
+            TeamTagging teamTag =
+                keeper.GetComponent<TeamTagging>();
+
+            if (teamTag != null &&
+                teamTag.team.ToString() == team)
+            {
+                return keeper;
+            }
+        }
+
+        return null;
+    }
+
+    void StopBall()
+    {
+        rb.linearVelocity = Vector3.zero;
+        rb.angularVelocity = Vector3.zero;
+    }
+
+    // Holds the ball still on its spot while a restart is
+    // set up, so players being dragged into position
+    // can't knock it away
+    void FreezeBall()
+    {
+        StopBall();
+
+        rb.constraints =
+            RigidbodyConstraints.FreezeAll;
+    }
+
+    public void UnfreezeBall()
+    {
+        rb.constraints = normalConstraints;
+    }
+
+    public void ResumePlay()
+    {
+        restartTriggered = false;
+
+        UnfreezeBall();
+
+        Debug.Log(
+            "BALL BOUNDARIES RESET");
+    }
+}

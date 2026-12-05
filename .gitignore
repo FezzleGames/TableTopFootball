@@ -1,0 +1,51 @@
+# Files Unity (or your code editor) can rebuild - never commit these
+
+# Unity generated folders
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# Keep every .meta file inside Assets - Unity needs them
+!/[Aa]ssets/**/*.meta
+
+# Visual Studio / Rider / VS Code
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.slnx
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+ExportedObj/
+
+# Builds and packages
+*.apk
+*.aab
+*.app
+*.unitypackage
+
+# Crash reports and other junk
+sysinfo.txt
+crashlytics-build.properties
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
