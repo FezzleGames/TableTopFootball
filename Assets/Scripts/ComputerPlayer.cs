@@ -130,6 +130,10 @@ public class ComputerPlayer : MonoBehaviour
         if (!Active)
             return;
 
+        // Leave everything alone while a goal is celebrated and replayed
+        if (MatchManager.Instance.GoalInProgress)
+            return;
+
         DriveKeeper();
 
         if (busy)

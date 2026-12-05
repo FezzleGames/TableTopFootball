@@ -69,6 +69,14 @@ public class BallBoundaries : MonoBehaviour
             return;
         }
 
+        // A goal has just gone in (the ball is over the goal line
+        // on purpose) or its replay is playing
+        if (MatchManager.Instance != null &&
+            MatchManager.Instance.GoalInProgress)
+        {
+            return;
+        }
+
         Vector3 pos = transform.position;
 
         bool overTouchline =

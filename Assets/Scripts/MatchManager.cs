@@ -28,6 +28,10 @@ public class MatchManager : MonoBehaviour
     // Kicks off the first half - the other team starts the second
     public TeamTagging.Team firstHalfKickOff = TeamTagging.Team.Blue;
 
+    [Header("Replays")]
+    [Tooltip("Show a skippable replay after every goal")]
+    public bool goalReplays = true;
+
     [Header("Ball")]
     public Transform ball;
     public Transform centreSpot;
@@ -50,6 +54,10 @@ public class MatchManager : MonoBehaviour
     // Used if the Centre Spot slot is left empty
     private Vector3 ballStartPosition;
 
+    // From the moment a goal goes in until the kick-off after it
+    // (the celebration and replay). Play is stopped meanwhile.
+    public bool GoalInProgress { get; private set; }
+
     private void Awake()
     {
         Instance = this;
@@ -64,6 +72,11 @@ public class MatchManager : MonoBehaviour
         if (!TryGetComponent(out ComputerPlayer _))
         {
             gameObject.AddComponent<ComputerPlayer>();
+        }
+
+        if (!TryGetComponent(out ReplayManager _))
+        {
+            gameObject.AddComponent<ReplayManager>();
         }
     }
 
@@ -294,7 +307,7 @@ public class MatchManager : MonoBehaviour
     // Returns false if the goal doesn't count (half time / full time)
     public bool GoalForRed()
     {
-        if (!InPlay())
+        if (!InPlay() || GoalInProgress)
             return false;
 
         redScore++;
@@ -305,14 +318,14 @@ public class MatchManager : MonoBehaviour
                 blueScore);
 
         // The team that conceded kicks off
-        StartKickOff(TeamTagging.Team.Blue, null);
+        AfterGoal(TeamTagging.Team.Blue);
 
         return true;
     }
 
     public bool GoalForBlue()
     {
-        if (!InPlay())
+        if (!InPlay() || GoalInProgress)
             return false;
 
         blueScore++;
@@ -322,9 +335,47 @@ public class MatchManager : MonoBehaviour
                 redScore,
                 blueScore);
 
-        StartKickOff(TeamTagging.Team.Red, null);
+        AfterGoal(TeamTagging.Team.Red);
 
         return true;
+    }
+
+    // Stops play and the clock, shows the goal (and replay), then kicks off
+    void AfterGoal(TeamTagging.Team kickOffTeam)
+    {
+        GoalInProgress = true;
+        clockRunning = false;
+
+        float flickTime = Time.time;
+
+        if (TurnManager.Instance != null)
+        {
+            flickTime = TurnManager.Instance.lastFlickTime;
+            TurnManager.Instance.PauseTurns();
+        }
+
+        if (ReplayManager.Instance != null)
+        {
+            ReplayManager.Instance.PlayGoalSequence(
+                Time.time,
+                flickTime,
+                goalReplays,
+                () => FinishGoal(kickOffTeam));
+        }
+        else
+        {
+            FinishGoal(kickOffTeam);
+        }
+    }
+
+    void FinishGoal(TeamTagging.Team kickOffTeam)
+    {
+        GoalInProgress = false;
+
+        if (InPlay())
+            clockRunning = true;
+
+        StartKickOff(kickOffTeam, null);
     }
 
     bool InPlay()

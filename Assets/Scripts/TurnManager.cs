@@ -39,6 +39,9 @@ public class TurnManager : MonoBehaviour
     public bool restartPending = false;
     public int turnNumber = 0;
 
+    // When the last flick was made (goal replays start just before it)
+    public float lastFlickTime;
+
     // The flick currently playing out
     private PlayerTurnTracker flickedTracker;
     private TeamTagging.Team flickedTeam;
@@ -213,6 +216,7 @@ public class TurnManager : MonoBehaviour
         flickedTracker = tracker;
         flickedTeam = team;
         flickWasDefensive = phase == Phase.Defend;
+        lastFlickTime = Time.time;
 
         restartPending = false;
         ClearFoul();
@@ -634,6 +638,15 @@ public class TurnManager : MonoBehaviour
 
         if (match == null)
             return "";
+
+        if (ReplayManager.Instance != null &&
+            ReplayManager.Instance.IsPlaying)
+        {
+            return "REPLAY";
+        }
+
+        if (match.GoalInProgress)
+            return "GOAL!";
 
         if (match.currentState == MatchManager.MatchState.HalfTime)
             return "HALF TIME";

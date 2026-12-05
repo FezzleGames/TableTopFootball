@@ -24,6 +24,7 @@ public class UIManager : MonoBehaviour
     // Made in code from copies of the Resume button
     private GameObject skipButton;
     private GameObject playAgainButton;
+    private GameObject skipReplayButton;
 
     private BallController ball;
     private bool fullTimeShown = false;
@@ -60,6 +61,7 @@ public class UIManager : MonoBehaviour
         UpdatePossession();
         UpdateMoveCounter();
         UpdateSkipButton();
+        UpdateSkipReplayButton();
     }
 
     private void UpdateClock()
@@ -154,6 +156,33 @@ public class UIManager : MonoBehaviour
         {
             skipButton.SetActive(show);
         }
+    }
+
+    // Shows while a goal replay is playing
+    private void UpdateSkipReplayButton()
+    {
+        if (skipReplayButton == null)
+            return;
+
+        bool show =
+            ReplayManager.Instance != null &&
+            ReplayManager.Instance.IsPlaying;
+
+        if (skipReplayButton.activeSelf != show)
+        {
+            skipReplayButton.SetActive(show);
+        }
+    }
+
+    // Takes the banner straight off the screen (used so it
+    // doesn't cover the replay)
+    public void HideBanner()
+    {
+        if (fullTimeShown)
+            return;
+
+        CancelInvoke(nameof(HideRestartBanner));
+        HideRestartBanner();
     }
 
     public void ShowRestartBanner(string message)
@@ -273,6 +302,21 @@ public class UIManager : MonoBehaviour
             OnPlayAgainClicked,
             new Vector2(0.5f, 0.5f),
             new Vector2(0f, -110f));
+
+        // Same spot as the Skip button - they never show together
+        skipReplayButton = CopyResumeButton(
+            "SKIP REPLAY",
+            OnSkipReplayClicked,
+            new Vector2(0.5f, 0f),
+            new Vector2(0f, 40f));
+    }
+
+    private void OnSkipReplayClicked()
+    {
+        if (ReplayManager.Instance != null)
+        {
+            ReplayManager.Instance.Skip();
+        }
     }
 
     // Copies the Resume button so the new buttons match its look,

@@ -20,6 +20,13 @@ public class GoalZone : MonoBehaviour
             return;
         }
 
+        // Already celebrating (or replaying) a goal
+        if (MatchManager.Instance != null &&
+            MatchManager.Instance.GoalInProgress)
+        {
+            return;
+        }
+
         Debug.Log("GOAL!");
 
         if (MatchManager.Instance != null)
@@ -44,8 +51,14 @@ public class GoalZone : MonoBehaviour
                         "GOAL FOR BLUE");
                 }
             }
+
+            // MatchManager now runs the celebration, replay and
+            // kick-off (which puts the ball back), so leave the
+            // ball rolling into the goal
+            return;
         }
 
+        // No MatchManager: just put the ball back
         Rigidbody ballRb =
             other.GetComponent<Rigidbody>();
 
