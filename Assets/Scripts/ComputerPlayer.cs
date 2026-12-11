@@ -16,11 +16,13 @@ public class ComputerPlayer : MonoBehaviour
     // How fast a sliding player slows down (friction 0.6 x gravity)
     public float slideDeceleration = 5.9f;
 
-    // Share of the player's speed the ball picks up when hit
-    public float ballSpeedShare = 0.8f;
+    // How fast a shot leaves the player: about as hard as a player
+    // can hit it from a few units away
+    public float shotSpeed = 16f;
 
-    // The ball rolls roughly this far for each unit of speed
-    public float ballRollPerSpeed = 2f;
+    // Friction between the ball and the cloth (Unity's default: neither
+    // has a physics material)
+    private const float ClothGrip = 0.6f;
 
     [Header("Tactics")]
     public float shootingRange = 16f;
@@ -143,7 +145,8 @@ public class ComputerPlayer : MonoBehaviour
 
         bool myTurn =
             (turns.phase == TurnManager.Phase.Attack ||
-             turns.phase == TurnManager.Phase.Defend) &&
+             turns.phase == TurnManager.Phase.Defend ||
+             turns.phase == TurnManager.Phase.Setup) &&
             turns.TeamToAct == MyTeam;
 
         if (myTurn && turns.turnNumber != lastTurnHandled)
@@ -165,7 +168,9 @@ public class ComputerPlayer : MonoBehaviour
 
         if (Active && turns.turnNumber == turn)
         {
-            if (turns.phase == TurnManager.Phase.Defend)
+            if (turns.phase == TurnManager.Phase.Setup)
+                SetupFlick();
+            else if (turns.phase == TurnManager.Phase.Defend)
                 DefensiveFlick();
             else if (turns.restartPending)
                 yield return StartCoroutine(TakeRestart(turn));
@@ -197,8 +202,8 @@ public class ComputerPlayer : MonoBehaviour
             if (BallPathBlocked(ballPos, target))
                 value -= 2f;
 
-            // About the fastest a hit ball can go
-            Consider(ballPos, target, 11f, value, null);
+            // As hard as a player can hit it
+            Consider(ballPos, target, shotSpeed, value, null);
         }
 
         // Option 2: pass to a team-mate - forward is best,
@@ -218,7 +223,8 @@ public class ComputerPlayer : MonoBehaviour
             if (BallPathBlocked(ballPos, matePos))
                 continue;
 
-            float ballSpeed = distance / ballRollPerSpeed + 1.5f;
+            // Enough to reach them with a little pace left
+            float ballSpeed = BallSpeedFor(distance + 3f);
 
             Consider(ballPos, matePos, ballSpeed, 0.6f + gain * 0.12f, mate);
         }
@@ -229,7 +235,7 @@ public class ComputerPlayer : MonoBehaviour
             ballPos.y,
             Mathf.Clamp(Mathf.Lerp(ballPos.z, goal.z, 0.3f), -14f, 14f));
 
-        Consider(ballPos, push, 5f, 0.5f, null);
+        Consider(ballPos, push, BallSpeedFor(10f), 0.5f, null);
 
         // Option 4: run straight through the ball. Anyone with a clear
         // run at it can do this, so the computer always has a real move.
@@ -257,6 +263,9 @@ public class ComputerPlayer : MonoBehaviour
         float toGoal)
     {
         Vector3 toGoalDirection = Flat(goal - ballPos).normalized;
+
+        // Off target, it's a push on of about 14
+        float pushSpeed = BallSpeedFor(14f);
 
         foreach (Piece piece in outfield)
         {
@@ -301,7 +310,7 @@ public class ComputerPlayer : MonoBehaviour
                 onTarget = Mathf.Abs(crossZ - goal.z) < halfWidth - 0.4f;
             }
 
-            float ballSpeed = onTarget ? 11f : 7f;
+            float ballSpeed = onTarget ? shotSpeed : pushSpeed;
 
             float value = onTarget
                 ? 2.5f + (shootingRange - toGoal) * 0.12f
@@ -316,7 +325,7 @@ public class ComputerPlayer : MonoBehaviour
             }
 
             float power = StrikePower(
-                piece, distance, ballSpeed, 1f, out bool cannotReach);
+                piece, distance, ballSpeed, 1f, out bool cannotReach, InContact(centreDistance));
 
             float score =
                 2f -
@@ -354,7 +363,7 @@ public class ComputerPlayer : MonoBehaviour
 
         Vector3 end =
             ballPos +
-            direction * Mathf.Min(ballSpeed * ballRollPerSpeed, 18f);
+            direction * Mathf.Min(BallTravel(ballSpeed), 18f);
 
         if (end.z < lines.topTouchlineZ + 0.5f ||
             end.z > lines.bottomTouchlineZ - 0.5f)
@@ -462,7 +471,7 @@ public class ComputerPlayer : MonoBehaviour
             distance = 0.05f;
 
             power = StrikePower(
-                piece, distance, ballSpeed, 1f, out _);
+                piece, distance, ballSpeed, 1f, out _, InContact(toBall.magnitude));
 
             score = 1.5f;
 
@@ -514,18 +523,26 @@ public class ComputerPlayer : MonoBehaviour
     // How hard to flick this player so it reaches the ball fast enough
     // to send it off at ballSpeed - capped at the player's max power.
     // cannotReach: it wouldn't even get to the ball with real pace.
+    // inContact: the player is already up against the ball, so the
+    // flick is a push, with no bounce.
     float StrikePower(
         Piece piece,
         float distance,
         float ballSpeed,
         float straightness,
-        out bool cannotReach)
+        out bool cannotReach,
+        bool inContact = false)
     {
         float maxLaunch = piece.flick.maxPower / piece.body.mass;
         float damping = piece.body.linearDamping;
 
+        float share =
+            inContact
+            ? piece.body.mass / (piece.body.mass + ballRb.mass)
+            : BallSpeedShare(piece.body);
+
         float arriveSpeed =
-            ballSpeed / (ballSpeedShare * straightness);
+            ballSpeed / (share * straightness);
 
         float launch = Mathf.Min(
             LaunchSpeed(distance, arriveSpeed, damping),
@@ -662,12 +679,308 @@ public class ComputerPlayer : MonoBehaviour
         }
     }
 
+    // ---------------- Set-up moves before corners and throw-ins ----------------
+
+    // Flicks one player into a useful spot before a corner or throw-in.
+    // Attacking: players forward to get on the end of it. Defending: goal-
+    // side of the danger, then guarding the goal. Stops early when there's
+    // nothing useful left to do.
+    void SetupFlick()
+    {
+        TurnManager turns = TurnManager.Instance;
+        RestartManager restarts = RestartManager.Instance;
+
+        bool attacking = turns.attackingTeam == MyTeam;
+
+        bool corner =
+            restarts != null &&
+            restarts.currentRestart == RestartManager.RestartType.Corner;
+
+        // Weaker computers don't always use all their moves
+        if (Random.value > Mathf.Lerp(0.8f, 1f, Skill))
+        {
+            turns.SkipSetupMoves();
+            return;
+        }
+
+        Vector3 ballPos = ball.transform.position;
+
+        List<Vector3> spots =
+            attacking
+            ? AttackingSetupSpots(ballPos, corner)
+            : DefendingSetupSpots(ballPos, corner);
+
+        foreach (Vector3 spot in spots)
+        {
+            // One of ours is already there
+            if (TeammateNear(spot, 1.2f))
+                continue;
+
+            Piece chosen = null;
+            float chosenDistance = float.MaxValue;
+            Vector3 chosenDirection = Vector3.zero;
+
+            foreach (Piece piece in outfield)
+            {
+                if (piece.team != MyTeam || IsTaker(piece))
+                    continue;
+
+                Vector3 pos = piece.Position;
+
+                // Leave anyone already doing a job where they are
+                if (NearAny(pos, spots, 1.2f))
+                    continue;
+
+                Vector3 toSpot = Flat(spot - pos);
+                float distance = toSpot.magnitude;
+
+                if (distance < 1f || distance > 20f)
+                    continue;
+
+                Vector3 direction = toSpot / distance;
+
+                // Don't run into anyone, or the ball
+                if (PathBlocked(piece, pos, direction, distance, false))
+                    continue;
+
+                if (distance < chosenDistance)
+                {
+                    chosen = piece;
+                    chosenDistance = distance;
+                    chosenDirection = direction;
+                }
+            }
+
+            if (chosen == null)
+                continue;
+
+            // Just enough to slide there and stop
+            float launch = LaunchSpeed(
+                chosenDistance,
+                0f,
+                chosen.body.linearDamping);
+
+            float power = Mathf.Min(
+                launch * chosen.body.mass,
+                chosen.flick.maxPower);
+
+            if (chosen.flick.FlickFromCode(
+                    AddAimError(chosenDirection, chosenDistance),
+                    AddPowerError(power)))
+            {
+                return;
+            }
+        }
+
+        // Nothing useful left to do
+        turns.SkipSetupMoves();
+    }
+
+    // Spots to fill before our own corner or throw-in
+    List<Vector3> AttackingSetupSpots(Vector3 ballPos, bool corner)
+    {
+        List<Vector3> spots = new List<Vector3>();
+
+        Vector3 goal = GoalMouth(true, out float halfWidth);
+        float intoPitch = Mathf.Sign(PitchMiddleX() - goal.x);
+
+        if (corner)
+        {
+            // Near post, penalty spot, far post
+            float nearSide = Mathf.Sign(ballPos.z - goal.z);
+
+            spots.Add(goal + new Vector3(intoPitch * 2.2f, 0f, nearSide * halfWidth * 0.7f));
+            spots.Add(goal + new Vector3(intoPitch * 4.5f, 0f, 0f));
+            spots.Add(goal + new Vector3(intoPitch * 2.8f, 0f, -nearSide * halfWidth * 0.9f));
+        }
+        else
+        {
+            // Someone to throw it to: up the line and in from the touchline
+            float forward = Mathf.Sign(goal.x - ballPos.x);
+            float inField = -Mathf.Sign(ballPos.z);
+
+            spots.Add(ballPos + new Vector3(forward * 4f, 0f, inField * 3f));
+            spots.Add(ballPos + new Vector3(forward * 1.5f, 0f, inField * 4.5f));
+        }
+
+        return KeepUsable(spots, ballPos);
+    }
+
+    // Spots to fill before the other team's corner or throw-in:
+    // goal-side of their most dangerous players, then guarding the goal
+    List<Vector3> DefendingSetupSpots(Vector3 ballPos, bool corner)
+    {
+        List<Vector3> spots = new List<Vector3>();
+
+        Vector3 goal = GoalMouth(false, out float halfWidth);
+        float intoPitch = Mathf.Sign(PitchMiddleX() - goal.x);
+
+        // Their players near our goal (corner) or near the ball (throw-in)
+        Vector3 danger = corner ? goal : ballPos;
+        float range = corner ? 9f : 8f;
+
+        List<Piece> threats = new List<Piece>();
+
+        foreach (Piece piece in outfield)
+        {
+            if (piece.team == MyTeam || IsTaker(piece))
+                continue;
+
+            if (Flat(piece.Position - danger).magnitude <= range)
+                threats.Add(piece);
+        }
+
+        // The closest to our goal first
+        threats.Sort((a, b) =>
+            Flat(a.Position - goal).sqrMagnitude.CompareTo(
+                Flat(b.Position - goal).sqrMagnitude));
+
+        foreach (Piece threat in threats)
+        {
+            Vector3 goalSide = Flat(goal - threat.Position).normalized;
+
+            spots.Add(threat.Position + goalSide * (playerRadius * 2f + 0.3f));
+        }
+
+        if (corner)
+        {
+            float nearSide = Mathf.Sign(ballPos.z - goal.z);
+
+            spots.Add(goal + new Vector3(intoPitch * 1.6f, 0f, nearSide * halfWidth * 0.6f));
+            spots.Add(goal + new Vector3(intoPitch * 3.2f, 0f, 0f));
+        }
+
+        return KeepUsable(spots, ballPos);
+    }
+
+    // Keeps spots on the pitch and drops any right on top of the ball
+    List<Vector3> KeepUsable(List<Vector3> spots, Vector3 ballPos)
+    {
+        BallBoundaries lines = BallBoundaries.Instance;
+        List<Vector3> kept = new List<Vector3>();
+
+        foreach (Vector3 spot in spots)
+        {
+            Vector3 place = Flat(spot);
+
+            if (lines != null)
+            {
+                place.x = Mathf.Clamp(place.x, lines.blueGoalLineX + 1f, lines.redGoalLineX - 1f);
+                place.z = Mathf.Clamp(place.z, lines.topTouchlineZ + 1f, lines.bottomTouchlineZ - 1f);
+            }
+
+            if (Flat(place - ballPos).magnitude < playerRadius + ballRadius + 0.4f)
+                continue;
+
+            kept.Add(place);
+        }
+
+        return kept;
+    }
+
+    float PitchMiddleX()
+    {
+        BallBoundaries lines = BallBoundaries.Instance;
+
+        return lines != null
+            ? (lines.blueGoalLineX + lines.redGoalLineX) * 0.5f
+            : 0f;
+    }
+
+    // The player picked to take the throw-in or corner
+    static bool IsTaker(Piece piece)
+    {
+        return piece.tracker != null &&
+               piece.tracker.restartPositioningMode;
+    }
+
+    bool TeammateNear(Vector3 spot, float radius)
+    {
+        foreach (Piece piece in outfield)
+        {
+            if (piece.team == MyTeam &&
+                Flat(piece.Position - spot).magnitude < radius)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static bool NearAny(Vector3 position, List<Vector3> spots, float radius)
+    {
+        foreach (Vector3 spot in spots)
+        {
+            if (Flat(position - spot).magnitude < radius)
+                return true;
+        }
+
+        return false;
+    }
+
+    // A team-mate to aim a restart at: in front of goal for a corner,
+    // otherwise within maxPass of the ball and not back towards our own
+    // goal - with nobody in the ball's way
+    bool FindReceiver(
+        Vector3 ballPos,
+        bool corner,
+        Vector3 attackGoal,
+        Piece taker,
+        float maxPass,
+        out Vector3 receiver)
+    {
+        receiver = Vector3.zero;
+
+        float forward = Mathf.Sign(attackGoal.x - ballPos.x);
+        float bestScore = float.MaxValue;
+        bool found = false;
+
+        foreach (Piece piece in outfield)
+        {
+            if (piece.team != MyTeam || piece == taker)
+                continue;
+
+            Vector3 pos = Flat(piece.Position);
+            float fromBall = Flat(pos - ballPos).magnitude;
+            float fromGoal = Flat(pos - attackGoal).magnitude;
+
+            if (corner)
+            {
+                if (fromGoal > 8f || fromBall < 2.5f)
+                    continue;
+            }
+            else
+            {
+                if (fromBall < 2.5f || fromBall > maxPass)
+                    continue;
+
+                // Not back towards our own goal
+                if ((pos.x - ballPos.x) * forward < -1f)
+                    continue;
+            }
+
+            if (BallPathBlocked(ballPos, pos))
+                continue;
+
+            // The closer to their goal the better
+            if (fromGoal < bestScore)
+            {
+                bestScore = fromGoal;
+                receiver = pos;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
     // ---------------- Throw-ins, corners, goal kicks ----------------
 
     IEnumerator TakeRestart(int turn)
     {
         Vector3 ballPos = ball.transform.position;
-        Vector3 attackGoal = GoalMouth(true, out _);
+        Vector3 attackGoal = GoalMouth(true, out float goalHalfWidth);
         float forward = Mathf.Sign(attackGoal.x - ballPos.x);
 
         GoalkeeperController keeper = KeeperOf(MyTeam);
@@ -707,9 +1020,12 @@ public class ComputerPlayer : MonoBehaviour
                 yield break;
             }
 
+            // Far enough to land a little past the target
+            float kickSpeed = BallSpeedFor(Flat(target - ballPos).magnitude + 4f);
+
             float launch = LaunchSpeed(
                 0.15f,
-                12f / ballSpeedShare,
+                kickSpeed / BallSpeedShare(keeperBody),
                 keeperBody.linearDamping);
 
             float power = Mathf.Min(
@@ -726,7 +1042,7 @@ public class ComputerPlayer : MonoBehaviour
             yield break;
         }
 
-        // Throw-in or corner: the player picked to take it
+        // Throw-in, corner or free kick: the player picked to take it
         Piece taker = null;
 
         foreach (Piece piece in outfield)
@@ -746,18 +1062,54 @@ public class ComputerPlayer : MonoBehaviour
             yield break;
         }
 
-        bool corner =
-            RestartManager.Instance != null &&
-            RestartManager.Instance.currentRestart ==
-                RestartManager.RestartType.Corner;
+        RestartManager.RestartType restart =
+            RestartManager.Instance != null
+            ? RestartManager.Instance.currentRestart
+            : RestartManager.RestartType.ThrowIn;
 
-        // Corner: into the area in front of goal.
-        // Throw-in: forward and in from the touchline.
-        Vector3 aim = corner
+        bool corner = restart == RestartManager.RestartType.Corner;
+        bool freeKick = restart == RestartManager.RestartType.FreeKick;
+
+        // A free kick in range, with a clear sight of goal: shoot
+        Vector3 shot = ShotTarget(attackGoal, goalHalfWidth);
+
+        bool shooting =
+            freeKick &&
+            Mathf.Abs(attackGoal.x - ballPos.x) < shootingRange &&
+            !BallPathBlocked(ballPos, shot);
+
+        // Otherwise aim at a team-mate (for a corner or throw-in, one
+        // placed during the set-up moves)...
+        Vector3 receiver = Vector3.zero;
+
+        bool toReceiver =
+            !shooting &&
+            FindReceiver(
+                ballPos,
+                corner,
+                attackGoal,
+                taker,
+                freeKick ? 12f : 9f,
+                out receiver);
+
+        // ...or, failing that - corner: into the area in front of goal,
+        // free kick: on towards goal, throw-in: forward and in from the
+        // touchline.
+        Vector3 aim =
+            shooting
+            ? shot
+            : toReceiver
+            ? receiver + Flat(ballPos - receiver).normalized * (playerRadius + ballRadius + 0.2f)
+            : corner
             ? new Vector3(
                 attackGoal.x - forward * Random.Range(3f, 6f),
                 0f,
                 attackGoal.z + Random.Range(-3f, 3f))
+            : freeKick
+            ? new Vector3(
+                ballPos.x + forward * 6f,
+                0f,
+                Mathf.Clamp(Mathf.Lerp(ballPos.z, attackGoal.z, 0.3f), -14f, 14f))
             : new Vector3(
                 ballPos.x + forward * Random.Range(4f, 8f),
                 0f,
@@ -781,12 +1133,18 @@ public class ComputerPlayer : MonoBehaviour
         if (!StillMyTurn(turn))
             yield break;
 
+        // A shot goes as hard as it can; a pass to a team-mate is
+        // weighted to just reach them
         float aimDistance = Flat(aim - ballPos).magnitude;
-        float ballSpeed = aimDistance / ballRollPerSpeed + 1.5f;
+
+        float ballSpeed =
+            shooting
+            ? shotSpeed
+            : BallSpeedFor(aimDistance + (toReceiver ? 1.6f : 3f));
 
         float takerLaunch = LaunchSpeed(
             0.15f,
-            ballSpeed / ballSpeedShare,
+            ballSpeed / BallSpeedShare(taker.body),
             taker.body.linearDamping);
 
         float takerPower = Mathf.Min(
@@ -1058,6 +1416,74 @@ public class ComputerPlayer : MonoBehaviour
         }
 
         return false;
+    }
+
+    // Close enough (centre to centre, across the pitch) that the physics
+    // already has the player and ball in contact. Flicking then gives a
+    // push, not a hit, so there's no bounce.
+    bool InContact(float centreDistance)
+    {
+        return centreDistance < playerRadius + ballRadius + 0.02f;
+    }
+
+    // Share of a player's speed the ball leaves with after a square
+    // hit. With the ball's bounce it leaves faster than the player came.
+    float BallSpeedShare(Rigidbody player)
+    {
+        return (1f + ball.bounce) * player.mass / (player.mass + ballRb.mass);
+    }
+
+    // How far the ball goes when it leaves a player at this speed.
+    // Steps the ball's own physics: it skids at first (the cloth slows
+    // it and spins it up) until it rolls, and all the while rolling
+    // resistance and damping slow it down.
+    float BallTravel(float speed)
+    {
+        float dt = Time.fixedDeltaTime;
+        float grip = ClothGrip * Physics.gravity.magnitude;
+        float keep = Mathf.Max(0f, 1f - ball.damping * dt);
+
+        // How fast its surface is turning (spin x radius)
+        float spin = 0f;
+        float distance = 0f;
+
+        for (int step = 0; step < 1500 && speed > 0.01f; step++)
+        {
+            float slower = Mathf.Max(0f, speed - ball.rollingResistance * dt);
+            spin *= slower / speed;
+            speed = slower;
+
+            // A solid ball spins up 2.5 times as fast as it slows
+            float skid = Mathf.Min(grip * dt, Mathf.Max(0f, speed - spin) / 3.5f);
+            speed -= skid;
+            spin += skid * 2.5f;
+
+            speed *= keep;
+            spin *= keep;
+
+            distance += speed * dt;
+        }
+
+        return distance;
+    }
+
+    // How fast the ball must leave a player to travel this far
+    float BallSpeedFor(float distance)
+    {
+        float low = 0f;
+        float high = 40f;
+
+        for (int i = 0; i < 20; i++)
+        {
+            float middle = (low + high) * 0.5f;
+
+            if (BallTravel(middle) < distance)
+                low = middle;
+            else
+                high = middle;
+        }
+
+        return high;
     }
 
     // Speed a player must be flicked at to still be moving at

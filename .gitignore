@@ -49,3 +49,5 @@ crashlytics-build.properties
 .DS_Store
 Thumbs.db
 desktop.ini
+# Office's lock file while a spreadsheet is open (e.g. ~$Clubs.xlsx)
+~$*

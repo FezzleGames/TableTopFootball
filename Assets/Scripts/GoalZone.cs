@@ -27,6 +27,21 @@ public class GoalZone : MonoBehaviour
             return;
         }
 
+        // A goal can't be scored straight from a throw-in - another
+        // player has to touch it first. It's out of play over this goal
+        // line instead: a goal kick, or a corner if it went into the
+        // thrower's own goal.
+        BallController ballController =
+            other.GetComponent<BallController>();
+
+        if (ballController != null &&
+            ballController.StraightFromThrowIn &&
+            BallBoundaries.Instance != null)
+        {
+            BallBoundaries.Instance.NoGoalFromThrowIn(blueGoal);
+            return;
+        }
+
         Debug.Log("GOAL!");
 
         if (MatchManager.Instance != null)
@@ -38,7 +53,7 @@ public class GoalZone : MonoBehaviour
                 if (MatchManager.Instance.GoalForRed())
                 {
                     UIManager.Instance?.ShowRestartBanner(
-                        "GOAL FOR RED");
+                        "GOAL FOR " + Clubs.NameOf(TeamTagging.Team.Red));
                 }
             }
             else
@@ -48,7 +63,7 @@ public class GoalZone : MonoBehaviour
                 if (MatchManager.Instance.GoalForBlue())
                 {
                     UIManager.Instance?.ShowRestartBanner(
-                        "GOAL FOR BLUE");
+                        "GOAL FOR " + Clubs.NameOf(TeamTagging.Team.Blue));
                 }
             }
 

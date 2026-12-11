@@ -23,6 +23,7 @@ public class UIManager : MonoBehaviour
 
     // Made in code from copies of the Resume button
     private GameObject skipButton;
+    private TMP_Text skipButtonText;
     private GameObject playAgainButton;
     private GameObject skipReplayButton;
 
@@ -101,45 +102,48 @@ public class UIManager : MonoBehaviour
         if (ball.possessionTeam == "Blue")
         {
             possessionText.text =
-                "BLUE ATTACKING";
+                Clubs.CodeOf(TeamTagging.Team.Blue) + " ATTACKING";
         }
         else if (ball.possessionTeam == "Red")
         {
             possessionText.text =
-                "RED ATTACKING";
+                Clubs.CodeOf(TeamTagging.Team.Red) + " ATTACKING";
         }
     }
 
+    // Before a corner or throw-in: the set-up moves each team has left
     private void UpdateMoveCounter()
     {
-        if (RestartManager.Instance == null)
-            return;
-
         if (moveCounterText == null)
             return;
 
-        RestartManager rm =
-            RestartManager.Instance;
+        RestartManager rm = RestartManager.Instance;
+        TurnManager turns = TurnManager.Instance;
 
-        if (!rm.restartActive)
+        if (rm == null ||
+            turns == null ||
+            !rm.restartActive ||
+            !turns.SettingUp)
         {
             moveCounterText.text = "";
             return;
         }
 
+        TeamTagging.Team attackers = turns.attackingTeam;
+
         moveCounterText.text =
-            "SETUP\n\n" +
-            rm.attackingTeam +
+            "SET-UP MOVES\n" +
+            turns.NameOf(attackers) +
             ": " +
             rm.attackingMovesRemaining +
             "\n" +
-            rm.defendingTeam +
+            turns.NameOf(TurnManager.Other(attackers)) +
             ": " +
             rm.defendingMovesRemaining;
     }
 
-    // The Skip button only shows when a person is
-    // choosing whether to make a defensive flick
+    // The Skip button only shows when a person is choosing whether
+    // to make a defensive flick, or making set-up moves
     private void UpdateSkipButton()
     {
         if (skipButton == null)
@@ -149,12 +153,25 @@ public class UIManager : MonoBehaviour
 
         bool show =
             turns != null &&
-            turns.phase == TurnManager.Phase.Defend &&
+            (turns.phase == TurnManager.Phase.Defend ||
+             turns.phase == TurnManager.Phase.Setup) &&
             !turns.IsComputer(turns.TeamToAct);
 
         if (skipButton.activeSelf != show)
         {
             skipButton.SetActive(show);
+        }
+
+        // Set-up moves: done moving players, take the kick
+        if (show && skipButtonText != null)
+        {
+            string label =
+                turns.phase == TurnManager.Phase.Setup
+                ? "DONE (SPACE)"
+                : "SKIP (SPACE)";
+
+            if (skipButtonText.text != label)
+                skipButtonText.text = label;
         }
     }
 
@@ -228,12 +245,7 @@ public class UIManager : MonoBehaviour
             restartText.enableAutoSizing = true;
         }
 
-        ShowRestartBanner(
-            "FULL TIME   RED " +
-            redScore +
-            " - " +
-            blueScore +
-            " BLUE");
+        ShowRestartBanner("FULL TIME   " + ScoreLine(redScore, blueScore));
 
         // Keep it up rather than hiding after 3 seconds
         CancelInvoke(nameof(HideRestartBanner));
@@ -276,12 +288,33 @@ public class UIManager : MonoBehaviour
         if (scoreboardText == null)
             return;
 
-        scoreboardText.text =
-            "RED " +
-            redScore +
+        scoreboardText.text = ScoreLine(redScore, blueScore);
+    }
+
+    // After the clubs are changed (on the setup screen)
+    public void RefreshScoreboard()
+    {
+        MatchManager match = MatchManager.Instance;
+
+        UpdateScoreboard(
+            match != null ? match.redScore : 0,
+            match != null ? match.blueScore : 0);
+    }
+
+    // e.g. "NLF 2 - 1 BLU": the home club first, as on a real scoreboard
+    static string ScoreLine(int redScore, int blueScore)
+    {
+        TeamTagging.Team home = Clubs.HomeSide;
+        TeamTagging.Team away = TurnManager.Other(home);
+
+        bool homeIsRed = home == TeamTagging.Team.Red;
+
+        return
+            Clubs.CodeOf(home) + " " +
+            (homeIsRed ? redScore : blueScore) +
             " - " +
-            blueScore +
-            " BLUE";
+            (homeIsRed ? blueScore : redScore) +
+            " " + Clubs.CodeOf(away);
     }
 
     // ---------------- Buttons made in code ----------------
@@ -296,6 +329,9 @@ public class UIManager : MonoBehaviour
             OnSkipClicked,
             new Vector2(0.5f, 0f),
             new Vector2(0f, 40f));
+
+        skipButtonText =
+            skipButton.GetComponentInChildren<TMP_Text>(true);
 
         playAgainButton = CopyResumeButton(
             "PLAY AGAIN",
@@ -367,11 +403,12 @@ public class UIManager : MonoBehaviour
         return copy;
     }
 
+    // No defensive flick, or no more set-up moves
     private void OnSkipClicked()
     {
         if (TurnManager.Instance != null)
         {
-            TurnManager.Instance.SkipDefensiveFlick();
+            TurnManager.Instance.SkipTurn();
         }
     }
 

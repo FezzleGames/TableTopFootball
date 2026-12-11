@@ -8,7 +8,11 @@ using UnityEngine;
 //     - otherwise the defenders get one defensive flick (which
 //       must not touch the ball), then the attackers go again.
 // Throw-ins, corners, goal kicks and kick-offs hand the ball to
-// whichever team takes them.
+// whichever team takes them. Before a corner each team may first flick
+// three players into position (one each before a throw-in): the
+// attackers go first, then the defenders, then the restart is taken.
+// A foul gives a free kick from where it happened, taken by one player
+// dragged into place like a corner taker.
 public class TurnManager : MonoBehaviour
 {
     public static TurnManager Instance;
@@ -18,7 +22,8 @@ public class TurnManager : MonoBehaviour
         Paused,   // before kick-off, half time, full time
         Attack,   // attackers pick a flick
         Defend,   // defenders may make one defensive flick
-        Moving    // a flick is playing out
+        Moving,   // a flick is playing out
+        Setup     // before a corner or throw-in: a team flicks a player into position
     }
 
     [Header("Rules")]
@@ -46,6 +51,10 @@ public class TurnManager : MonoBehaviour
     private PlayerTurnTracker flickedTracker;
     private TeamTagging.Team flickedTeam;
     private bool flickWasDefensive;
+    private bool flickWasSetup;
+
+    // Before a corner or throw-in: the team making set-up moves
+    private TeamTagging.Team setupTeam;
 
     private float moveTimer;
     private float stillTimer;
@@ -67,9 +76,18 @@ public class TurnManager : MonoBehaviour
     public bool FoulPending => foulPending;
 
     public TeamTagging.Team TeamToAct =>
-        phase == Phase.Defend
-        ? Other(attackingTeam)
-        : attackingTeam;
+        phase == Phase.Defend ? Other(attackingTeam) :
+        phase == Phase.Setup ? setupTeam :
+        attackingTeam;
+
+    // Set-up moves before a corner or throw-in are going on
+    // (including one playing out)
+    public bool SettingUp =>
+        phase == Phase.Setup ||
+        (phase == Phase.Moving && flickWasSetup);
+
+    // The team making set-up moves, while SettingUp
+    public TeamTagging.Team SetupTeam => setupTeam;
 
     public static TeamTagging.Team Other(TeamTagging.Team team)
     {
@@ -111,12 +129,14 @@ public class TurnManager : MonoBehaviour
 
     void Update()
     {
-        // Space bar skips the defensive flick
-        if (phase == Phase.Defend &&
+        // Space bar skips the defensive flick, or the rest
+        // of a team's set-up moves
+        if ((phase == Phase.Defend || phase == Phase.Setup) &&
             !IsComputer(TeamToAct) &&
+            !MenuOpen &&
             Input.GetKeyDown(KeyCode.Space))
         {
-            SkipDefensiveFlick();
+            SkipTurn();
         }
 
         if (phase != Phase.Moving)
@@ -149,6 +169,11 @@ public class TurnManager : MonoBehaviour
 
     // ---------------- Who can do what ----------------
 
+    // People can't flick or drag anything while a menu is up
+    static bool MenuOpen =>
+        MenuManager.Instance != null &&
+        MenuManager.Instance.IsMenuOpen;
+
     public bool IsComputer(TeamTagging.Team team)
     {
         MatchManager match = MatchManager.Instance;
@@ -159,19 +184,28 @@ public class TurnManager : MonoBehaviour
     }
 
     // Can this team flick this player right now?
+    //   isRestartTaker - the flick would take the restart (taker in place)
+    //   isTaker        - this is the player picked to take the restart
     public bool CanFlick(
         TeamTagging.Team team,
         bool isKeeper,
-        bool isRestartTaker)
+        bool isRestartTaker,
+        bool isTaker = false)
     {
         if (phase != Phase.Attack &&
-            phase != Phase.Defend)
+            phase != Phase.Defend &&
+            phase != Phase.Setup)
         {
             return false;
         }
 
         if (team != TeamToAct)
             return false;
+
+        // Set-up moves: any outfield player except the taker, who
+        // waits to take the kick
+        if (phase == Phase.Setup)
+            return !isKeeper && !isTaker;
 
         // Throw-in, corner or goal kick: only the taker
         if (restartPending)
@@ -184,16 +218,19 @@ public class TurnManager : MonoBehaviour
     public bool CanHumanFlick(
         TeamTagging.Team team,
         bool isKeeper,
-        bool isRestartTaker)
+        bool isRestartTaker,
+        bool isTaker = false)
     {
         return !IsComputer(team) &&
-               CanFlick(team, isKeeper, isRestartTaker);
+               !MenuOpen &&
+               CanFlick(team, isKeeper, isRestartTaker, isTaker);
     }
 
     // Dragging the throw-in / corner taker or goal kick keeper into place
     public bool CanHumanPosition(TeamTagging.Team team)
     {
         return !IsComputer(team) &&
+               !MenuOpen &&
                phase == Phase.Attack &&
                restartPending &&
                team == attackingTeam;
@@ -204,6 +241,7 @@ public class TurnManager : MonoBehaviour
     public bool CanHumanSlideKeeper(TeamTagging.Team team)
     {
         return !IsComputer(team) &&
+               !MenuOpen &&
                phase != Phase.Paused;
     }
 
@@ -216,9 +254,13 @@ public class TurnManager : MonoBehaviour
         flickedTracker = tracker;
         flickedTeam = team;
         flickWasDefensive = phase == Phase.Defend;
+        flickWasSetup = phase == Phase.Setup;
         lastFlickTime = Time.time;
 
-        restartPending = false;
+        // A set-up move isn't the restart itself - that's still to come
+        if (!flickWasSetup)
+            restartPending = false;
+
         ClearFoul();
 
         phase = Phase.Moving;
@@ -239,7 +281,9 @@ public class TurnManager : MonoBehaviour
 
         EndFlick();
         StopEverything();
-        BeginPhase(Phase.Attack);
+
+        // Set-up moves first (corners and throw-ins), then the restart
+        NextSetupStep();
     }
 
     public void OnKickOff(TeamTagging.Team team)
@@ -262,6 +306,15 @@ public class TurnManager : MonoBehaviour
         turnNumber++;
     }
 
+    // Space bar or the Skip / Done button
+    public void SkipTurn()
+    {
+        if (phase == Phase.Defend)
+            SkipDefensiveFlick();
+        else if (phase == Phase.Setup)
+            SkipSetupMoves();
+    }
+
     public void SkipDefensiveFlick()
     {
         if (phase != Phase.Defend)
@@ -272,6 +325,21 @@ public class TurnManager : MonoBehaviour
             " SKIPPED THE DEFENSIVE FLICK");
 
         BeginPhase(Phase.Attack);
+    }
+
+    // The team setting up doesn't want any more set-up moves
+    public void SkipSetupMoves()
+    {
+        if (phase != Phase.Setup)
+            return;
+
+        if (RestartManager.Instance != null)
+        {
+            RestartManager.Instance.EndMoves(
+                setupTeam == attackingTeam);
+        }
+
+        NextSetupStep();
     }
 
     // Emergency hand-over, used if a team somehow can't take its turn
@@ -302,6 +370,11 @@ public class TurnManager : MonoBehaviour
         {
             return;
         }
+
+        // A set-up move that bumps the ball: it's held on its spot,
+        // so no harm done
+        if (flickWasSetup)
+            return;
 
         if (flickWasDefensive)
         {
@@ -337,10 +410,12 @@ public class TurnManager : MonoBehaviour
             "FOUL - " + reason +
             " - FREE KICK TO " + team);
 
+        RetroAudio.FoulWhistle();
+
         if (UIManager.Instance != null)
         {
             UIManager.Instance.ShowRestartBanner(
-                "FOUL! FREE KICK TO " + team);
+                "FOUL! FREE KICK TO " + Clubs.NameOf(freeKickTo));
         }
     }
 
@@ -354,6 +429,27 @@ public class TurnManager : MonoBehaviour
 
     void ResolveFlick()
     {
+        // A set-up move before a corner or throw-in: nothing to judge,
+        // just count it and move on
+        if (flickWasSetup)
+        {
+            flickWasSetup = false;
+
+            EndFlick();
+
+            if (ball != null)
+                ball.ResetTouchStreak();
+
+            if (RestartManager.Instance != null)
+            {
+                RestartManager.Instance.UseMove(
+                    flickedTeam == attackingTeam);
+            }
+
+            NextSetupStep();
+            return;
+        }
+
         freeKick = false;
 
         // Foul: the ball goes back to where it happened and
@@ -368,6 +464,15 @@ public class TurnManager : MonoBehaviour
 
             attackingTeam = freeKickTeam;
             freeKick = true;
+
+            // One player takes it, dragged into place like a corner.
+            // (If nobody can, any player may play it instead.)
+            if (SetUpFreeKickTaker())
+            {
+                restartPending = true;
+                NextSetupStep();
+                return;
+            }
 
             BeginPhase(Phase.Attack);
             return;
@@ -443,6 +548,34 @@ public class TurnManager : MonoBehaviour
         BeginPhase(Phase.Attack);
     }
 
+    // Before a corner or throw-in the attackers make their set-up
+    // moves, then the defenders. With none left, the restart is taken.
+    void NextSetupStep()
+    {
+        RestartManager restarts = RestartManager.Instance;
+
+        if (restartPending &&
+            restarts != null &&
+            restarts.restartActive)
+        {
+            if (restarts.MovesLeft(true) > 0)
+            {
+                setupTeam = attackingTeam;
+                BeginPhase(Phase.Setup);
+                return;
+            }
+
+            if (restarts.MovesLeft(false) > 0)
+            {
+                setupTeam = Other(attackingTeam);
+                BeginPhase(Phase.Setup);
+                return;
+            }
+        }
+
+        BeginPhase(Phase.Attack);
+    }
+
     void BeginPhase(Phase newPhase)
     {
         phase = newPhase;
@@ -466,6 +599,12 @@ public class TurnManager : MonoBehaviour
         }
 
         flickedTracker = null;
+        flickWasSetup = false;
+
+        // A throw-in's flick is over, so it's no longer straight
+        // from the throw-in
+        if (ball != null)
+            ball.ThrowInOver();
     }
 
     bool EverythingStill()
@@ -496,6 +635,22 @@ public class TurnManager : MonoBehaviour
 
         if (bodies == null)
             FindBodies();
+
+        // Just inside the lines, so the ball can't count as out of play
+        BallBoundaries lines = BallBoundaries.Instance;
+
+        if (lines != null)
+        {
+            spot.x = Mathf.Clamp(
+                spot.x,
+                lines.blueGoalLineX + 0.3f,
+                lines.redGoalLineX - 0.3f);
+
+            spot.z = Mathf.Clamp(
+                spot.z,
+                lines.topTouchlineZ + 0.3f,
+                lines.bottomTouchlineZ - 0.3f);
+        }
 
         Rigidbody ballBody = ball.GetComponent<Rigidbody>();
 
@@ -555,6 +710,50 @@ public class TurnManager : MonoBehaviour
             freeKickTeam.ToString().ToUpper());
     }
 
+    // The fouled team's nearest outfield player takes the free kick. They
+    // start just behind the ball and can be dragged into place, like a
+    // corner taker; the ball is held on its spot until the kick.
+    bool SetUpFreeKickTaker()
+    {
+        if (ball == null)
+            return false;
+
+        GameObject taker = ClosestPlayerFinder.SelectRestartTaker(
+            ball.transform.position,
+            attackingTeam.ToString(),
+            BehindTheBall(attackingTeam));
+
+        if (taker == null)
+            return false;
+
+        if (BallBoundaries.Instance != null)
+            BallBoundaries.Instance.HoldBall();
+
+        if (RestartManager.Instance != null)
+            RestartManager.Instance.StartFreeKick(attackingTeam.ToString());
+
+        return true;
+    }
+
+    // Where a free kick taker starts: on their own goal's side of the
+    // ball, facing the way they attack
+    static Vector3 BehindTheBall(TeamTagging.Team team)
+    {
+        BallBoundaries lines = BallBoundaries.Instance;
+
+        float ownGoalX =
+            lines == null
+            ? (team == TeamTagging.Team.Blue ? -1f : 1f)
+            : (team == TeamTagging.Team.Blue ? lines.blueGoalLineX : lines.redGoalLineX);
+
+        float middleX =
+            lines == null
+            ? 0f
+            : (lines.blueGoalLineX + lines.redGoalLineX) * 0.5f;
+
+        return new Vector3(Mathf.Sign(ownGoalX - middleX) * 0.6f, 0f, 0f);
+    }
+
     // Stops any slow drifting so the next turn starts from rest
     void StopEverything()
     {
@@ -581,15 +780,16 @@ public class TurnManager : MonoBehaviour
             if (phase == Phase.Paused)
                 return PausedText();
 
+            // e.g. "BLUE MOVE 2 OF 3"
+            if (SettingUp)
+                return NameOf(setupTeam) + " " + SetupMoveText();
+
             TeamTagging.Team team =
                 phase == Phase.Moving
                 ? attackingTeam
                 : TeamToAct;
 
-            string name =
-                IsComputer(team)
-                ? "CPU"
-                : team.ToString().ToUpper();
+            string name = NameOf(team);
 
             switch (phase)
             {
@@ -610,6 +810,30 @@ public class TurnManager : MonoBehaviour
         }
     }
 
+    // The club's three-letter code, e.g. "NLF" (the panel is small)
+    public string NameOf(TeamTagging.Team team)
+    {
+        return Clubs.CodeOf(team);
+    }
+
+    // Which set-up move this is, e.g. "MOVE 2 OF 3"
+    string SetupMoveText()
+    {
+        RestartManager restarts = RestartManager.Instance;
+
+        if (restarts == null || restarts.MovesEach <= 0)
+            return "SET-UP";
+
+        int total = restarts.MovesEach;
+
+        int number = Mathf.Clamp(
+            total - restarts.MovesLeft(setupTeam == attackingTeam) + 1,
+            1,
+            total);
+
+        return "MOVE " + number + " OF " + total;
+    }
+
     string RestartName()
     {
         RestartManager restarts = RestartManager.Instance;
@@ -627,6 +851,9 @@ public class TurnManager : MonoBehaviour
 
             case RestartManager.RestartType.GoalKick:
                 return "GOAL KICK";
+
+            case RestartManager.RestartType.FreeKick:
+                return "FREE KICK";
         }
 
         return "RESTART";
@@ -654,10 +881,10 @@ public class TurnManager : MonoBehaviour
         if (match.currentState == MatchManager.MatchState.FullTime)
         {
             if (match.redScore > match.blueScore)
-                return "RED WIN!";
+                return Clubs.CodeOf(TeamTagging.Team.Red) + " WIN!";
 
             if (match.blueScore > match.redScore)
-                return "BLUE WIN!";
+                return Clubs.CodeOf(TeamTagging.Team.Blue) + " WIN!";
 
             return "IT'S A DRAW";
         }

@@ -7,6 +7,8 @@ using UnityEngine;
 //   right-drag        - rotate and tilt around the point it's looking at
 // It holds still while the left mouse button is down, so the view never
 // shifts while you're aiming a flick or sliding your keeper.
+// Behind the title screen (and at half and full time) it slowly circles
+// the pitch, then swings back to its normal view for the match.
 public class CameraController : MonoBehaviour
 {
     [Header("Follow Play")]
@@ -42,6 +44,16 @@ public class CameraController : MonoBehaviour
     [Range(0.3f, 1f)]
     public float replayZoom = 0.65f;
 
+    [Header("Menus")]
+    // Set by the menus: slowly circle the pitch
+    public bool attractMode = false;
+
+    // Degrees a second while circling
+    public float attractSpinSpeed = 5f;
+
+    // How steeply it looks down while circling
+    public float attractTilt = 35f;
+
     private float pitch;
     private float yaw;
 
@@ -63,6 +75,13 @@ public class CameraController : MonoBehaviour
     private Transform ball;
     private Rigidbody ballBody;
     private Vector3 lastBallPosition;
+
+    // The normal match view, which it returns to after circling
+    private float homeYaw;
+    private float homePitch;
+    private float homeHeight;
+    private bool goingHome;
+    private bool wasCircling;
 
     void Start()
     {
@@ -90,6 +109,10 @@ public class CameraController : MonoBehaviour
 
         targetHeight = height;
 
+        homeYaw = yaw;
+        homePitch = pitch;
+        homeHeight = height;
+
         manualFocus = focus;
         wasFollowing = followPlay;
 
@@ -106,10 +129,37 @@ public class CameraController : MonoBehaviour
     // After everything else has moved this frame
     void LateUpdate()
     {
-        RotateCamera();
-        ZoomCamera();
-        PanCamera();
-        FollowFocus();
+        if (attractMode)
+        {
+            CircleThePitch();
+            PlaceCamera();
+
+            wasCircling = true;
+            return;
+        }
+
+        // Menus closed: swing back to the match view
+        if (wasCircling)
+        {
+            wasCircling = false;
+            goingHome = true;
+            panOffset = Vector3.zero;
+        }
+
+        // The menus use the same keys, so the camera leaves them alone
+        bool menuOpen =
+            MenuManager.Instance != null &&
+            MenuManager.Instance.IsMenuOpen;
+
+        if (!menuOpen)
+            RotateCamera();
+
+        if (goingHome)
+            GoHome();
+
+        ZoomCamera(menuOpen);
+        PanCamera(menuOpen);
+        FollowFocus(menuOpen);
         PlaceCamera();
     }
 
@@ -117,10 +167,66 @@ public class CameraController : MonoBehaviour
         ReplayManager.Instance != null &&
         ReplayManager.Instance.IsPlaying;
 
+    // A slow circle around the middle of the pitch
+    void CircleThePitch()
+    {
+        float step = Time.unscaledDeltaTime;
+        float ease = 1f - Mathf.Exp(-1.5f * step);
+
+        yaw = Mathf.Repeat(yaw + attractSpinSpeed * step, 360f);
+        pitch = Mathf.Lerp(pitch, Mathf.Clamp(attractTilt, minTilt, maxTilt), ease);
+
+        height = Mathf.Lerp(height, homeHeight, ease);
+        targetHeight = height;
+        zoomFactor = Mathf.Lerp(zoomFactor, 1f, ease);
+
+        focus = Vector3.SmoothDamp(
+            focus,
+            PitchCentre(),
+            ref focusVelocity,
+            1f,
+            Mathf.Infinity,
+            step);
+    }
+
+    // Eases back to the view the camera started with
+    void GoHome()
+    {
+        float ease = 1f - Mathf.Exp(-3f * Time.unscaledDeltaTime);
+
+        yaw = Mathf.LerpAngle(yaw, homeYaw, ease);
+        pitch = Mathf.Lerp(pitch, homePitch, ease);
+        targetHeight = Mathf.Lerp(targetHeight, homeHeight, ease);
+
+        if (Mathf.Abs(Mathf.DeltaAngle(yaw, homeYaw)) < 0.2f &&
+            Mathf.Abs(pitch - homePitch) < 0.2f)
+        {
+            yaw = homeYaw;
+            pitch = homePitch;
+            goingHome = false;
+        }
+    }
+
+    Vector3 PitchCentre()
+    {
+        BallBoundaries lines = BallBoundaries.Instance;
+
+        if (lines == null)
+            return Vector3.zero;
+
+        return new Vector3(
+            (lines.blueGoalLineX + lines.redGoalLineX) / 2f,
+            0f,
+            (lines.topTouchlineZ + lines.bottomTouchlineZ) / 2f);
+    }
+
     void RotateCamera()
     {
         if (!Input.GetMouseButton(1))
             return;
+
+        // Taking over stops the swing back
+        goingHome = false;
 
         yaw += Input.GetAxis("Mouse X") * rotateSpeed;
 
@@ -130,9 +236,15 @@ public class CameraController : MonoBehaviour
             maxTilt);
     }
 
-    void ZoomCamera()
+    void ZoomCamera(bool menuOpen)
     {
-        float scroll = Input.GetAxis("Mouse ScrollWheel");
+        float scroll =
+            menuOpen
+            ? 0f
+            : Input.GetAxis("Mouse ScrollWheel");
+
+        if (scroll != 0f)
+            goingHome = false;
 
         targetHeight = Mathf.Clamp(
             targetHeight - scroll * zoomSpeed,
@@ -151,10 +263,10 @@ public class CameraController : MonoBehaviour
             1f - Mathf.Exp(-3f * Time.unscaledDeltaTime));
     }
 
-    void PanCamera()
+    void PanCamera(bool menuOpen)
     {
-        float horizontal = Input.GetAxis("Horizontal");
-        float vertical = Input.GetAxis("Vertical");
+        float horizontal = menuOpen ? 0f : Input.GetAxis("Horizontal");
+        float vertical = menuOpen ? 0f : Input.GetAxis("Vertical");
 
         // Pan along the ground, relative to the way the camera faces
         Vector3 forward = Flat(transform.forward).normalized;
@@ -193,7 +305,7 @@ public class CameraController : MonoBehaviour
         lastBallPosition = ball.position;
     }
 
-    void FollowFocus()
+    void FollowFocus(bool menuOpen)
     {
         Vector3 target;
 
@@ -225,7 +337,7 @@ public class CameraController : MonoBehaviour
         wasFollowing = followPlay && ball != null;
 
         // Hold still while aiming or sliding the keeper
-        if (Input.GetMouseButton(0) && !Replaying)
+        if (Input.GetMouseButton(0) && !Replaying && !menuOpen)
             return;
 
         focus = Vector3.SmoothDamp(

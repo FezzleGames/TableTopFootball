@@ -39,6 +39,10 @@ public class BallBoundaries : MonoBehaviour
 
     private bool restartTriggered = false;
 
+    // Set while giving the goal kick or corner for a throw-in that
+    // went straight in, so the banner says why it isn't a goal
+    private bool noGoalFromThrowIn = false;
+
     void Awake()
     {
         // Set up in Awake so other scripts can
@@ -143,14 +147,28 @@ public class BallBoundaries : MonoBehaviour
             return;
         }
 
+        // GOAL LINES
+        OutOverGoalLine(
+            overBlueGoalLine,
+            pos.z,
+            lastTeam);
+    }
+
+    // Over a goal line: a corner if the side defending that goal
+    // touched it last, otherwise a goal kick
+    void OutOverGoalLine(
+        bool blueLine,
+        float z,
+        string lastTeam)
+    {
         // BLUE GOAL LINE
-        if (overBlueGoalLine)
+        if (blueLine)
         {
             if (lastTeam == "Blue")
             {
                 AwardCorner(
                     "Red",
-                    pos.z >= 0
+                    z >= 0
                     ? blueTopCorner
                     : blueBottomCorner);
             }
@@ -169,7 +187,7 @@ public class BallBoundaries : MonoBehaviour
         {
             AwardCorner(
                 "Blue",
-                pos.z >= 0
+                z >= 0
                 ? redTopCorner
                 : redBottomCorner);
         }
@@ -179,6 +197,49 @@ public class BallBoundaries : MonoBehaviour
                 "Red",
                 redGoalKickSpot);
         }
+    }
+
+    // The ball went into a goal straight from a throw-in, which can't
+    // score: another player has to touch it first. It's out of play over
+    // that goal line instead - a goal kick, or a corner if it went into
+    // the thrower's own goal (the thrower's side touched it last).
+    public void NoGoalFromThrowIn(bool blueGoal)
+    {
+        if (restartTriggered)
+            return;
+
+        restartTriggered = true;
+
+        StopBall();
+
+        ballController.ResetTouchStreak();
+
+        Debug.Log(
+            "NO GOAL - STRAIGHT FROM A THROW-IN");
+
+        RetroAudio.FoulWhistle();
+
+        noGoalFromThrowIn = true;
+
+        OutOverGoalLine(
+            blueGoal,
+            transform.position.z,
+            ballController.lastTouchTeam);
+
+        noGoalFromThrowIn = false;
+    }
+
+    // Says what the restart is - or, for a throw-in that went
+    // straight in, why there's no goal
+    void Banner(string message)
+    {
+        if (UIManager.Instance == null)
+            return;
+
+        UIManager.Instance.ShowRestartBanner(
+            noGoalFromThrowIn
+            ? "NO GOAL - STRAIGHT FROM A THROW-IN"
+            : message);
     }
 
     void AwardThrowIn(string team)
@@ -201,7 +262,7 @@ public class BallBoundaries : MonoBehaviour
         if (UIManager.Instance != null)
         {
             UIManager.Instance.ShowRestartBanner(
-                "THROW-IN TO " + team.ToUpper());
+                "THROW-IN TO " + Clubs.NameOf(team));
         }
 
         Debug.Log(
@@ -229,11 +290,8 @@ public class BallBoundaries : MonoBehaviour
 
         TellTurnManager(team);
 
-        if (UIManager.Instance != null)
-        {
-            UIManager.Instance.ShowRestartBanner(
-                "CORNER TO " + team.ToUpper());
-        }
+        Banner(
+            "CORNER TO " + Clubs.NameOf(team));
 
         Debug.Log(
             "CORNER TO " + team.ToUpper());
@@ -272,11 +330,8 @@ public class BallBoundaries : MonoBehaviour
 
         TellTurnManager(team);
 
-        if (UIManager.Instance != null)
-        {
-            UIManager.Instance.ShowRestartBanner(
-                "GOAL KICK TO " + team.ToUpper());
-        }
+        Banner(
+            "GOAL KICK TO " + Clubs.NameOf(team));
 
         Debug.Log(
             "GOAL KICK TO " + team.ToUpper());
@@ -364,6 +419,13 @@ public class BallBoundaries : MonoBehaviour
     public void UnfreezeBall()
     {
         rb.constraints = normalConstraints;
+    }
+
+    // Holds the ball still on its spot for a free kick, until the
+    // taker flicks it
+    public void HoldBall()
+    {
+        FreezeBall();
     }
 
     public void ResumePlay()

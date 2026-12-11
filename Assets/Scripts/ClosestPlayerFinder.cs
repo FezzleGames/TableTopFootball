@@ -48,6 +48,18 @@ public class ClosestPlayerFinder : MonoBehaviour
         Vector3 restartPosition,
         string teamName)
     {
+        return SelectRestartTaker(
+            restartPosition,
+            teamName,
+            new Vector3(0.6f, 0f, 0f));
+    }
+
+    // offset: where the taker stands, compared with the ball
+    public static GameObject SelectRestartTaker(
+        Vector3 restartPosition,
+        string teamName,
+        Vector3 offset)
+    {
         GameObject player =
             FindClosestPlayer(
                 restartPosition,
@@ -73,9 +85,9 @@ public class ClosestPlayerFinder : MonoBehaviour
         // player's own height) and stop them sliding
         Vector3 takerPosition =
             new Vector3(
-                restartPosition.x + 0.6f,
+                restartPosition.x + offset.x,
                 player.transform.position.y,
-                restartPosition.z);
+                restartPosition.z + offset.z);
 
         player.transform.position =
             takerPosition;

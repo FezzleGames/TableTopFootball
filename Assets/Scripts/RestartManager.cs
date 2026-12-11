@@ -1,5 +1,10 @@
 using UnityEngine;
 
+// Keeps track of the restart being set up (throw-in, corner, goal kick or
+// free kick) and the set-up moves each team has left. Before a corner both
+// teams may flick three players into position; before a throw-in, one
+// each. The attackers make their moves first, then the defenders, then the
+// restart is taken. TurnManager runs the turns; this just keeps count.
 public class RestartManager : MonoBehaviour
 {
     public static RestartManager Instance;
@@ -9,8 +14,16 @@ public class RestartManager : MonoBehaviour
         None,
         ThrowIn,
         Corner,
-        GoalKick
+        GoalKick,
+        FreeKick
     }
+
+    [Header("Set-up Moves")]
+    public int cornerMoves = 3;
+    public int throwInMoves = 1;
+
+    [Tooltip("Set-up moves each before a free kick (none: the taker just takes it)")]
+    public int freeKickMoves = 0;
 
     [Header("Restart State")]
     public bool restartActive = false;
@@ -26,8 +39,8 @@ public class RestartManager : MonoBehaviour
     public int attackingMovesRemaining = 0;
     public int defendingMovesRemaining = 0;
 
-    [Header("Current Turn")]
-    public string currentTurn = "";
+    // How many set-up moves each team started with
+    public int MovesEach { get; private set; }
 
     void Awake()
     {
@@ -44,145 +57,105 @@ public class RestartManager : MonoBehaviour
     public void StartThrowIn(
         string attackingTeamName)
     {
-        restartActive = true;
-
-        currentRestart =
-            RestartType.ThrowIn;
-
-        attackingTeam =
-            attackingTeamName;
-
-        defendingTeam =
-            attackingTeam == "Blue"
-            ? "Red"
-            : "Blue";
-
-        attackingMovesRemaining = 1;
-        defendingMovesRemaining = 1;
-
-        currentTurn =
-            attackingTeam;
-
-        Debug.Log(
-            "THROW-IN SETUP STARTED"
-        );
-
-        Debug.Log(
-            attackingTeam +
-            " ATTACKING MOVE"
-        );
+        Begin(
+            RestartType.ThrowIn,
+            attackingTeamName,
+            throwInMoves);
     }
 
     public void StartCorner(
         string attackingTeamName)
     {
+        Begin(
+            RestartType.Corner,
+            attackingTeamName,
+            cornerMoves);
+    }
+
+    // No set-up moves for a goal kick
+    public void StartGoalKick(
+        string teamName)
+    {
+        Begin(
+            RestartType.GoalKick,
+            teamName,
+            0);
+    }
+
+    // After a foul, from where it happened
+    public void StartFreeKick(
+        string teamName)
+    {
+        Begin(
+            RestartType.FreeKick,
+            teamName,
+            freeKickMoves);
+    }
+
+    void Begin(
+        RestartType type,
+        string attackingTeamName,
+        int moves)
+    {
         restartActive = true;
+        currentRestart = type;
 
-        currentRestart =
-            RestartType.Corner;
-
-        attackingTeam =
-            attackingTeamName;
+        attackingTeam = attackingTeamName;
 
         defendingTeam =
             attackingTeam == "Blue"
             ? "Red"
             : "Blue";
 
-        attackingMovesRemaining = 3;
-        defendingMovesRemaining = 3;
-
-        currentTurn =
-            attackingTeam;
+        MovesEach = Mathf.Max(0, moves);
+        attackingMovesRemaining = MovesEach;
+        defendingMovesRemaining = MovesEach;
 
         Debug.Log(
-            "CORNER SETUP STARTED"
-        );
-
-        Debug.Log(
-            attackingTeam +
-            " ATTACKING MOVES: " +
-            attackingMovesRemaining
-        );
+            type.ToString().ToUpper() +
+            " SETUP STARTED - " +
+            MovesEach +
+            " MOVES EACH");
     }
 
-    public void StartGoalKick(
-        string teamName)
+    public int MovesLeft(bool attacking)
     {
-        restartActive = true;
-
-        currentRestart =
-            RestartType.GoalKick;
-
-        attackingTeam =
-            teamName;
-
-        defendingTeam =
-            teamName == "Blue"
-            ? "Red"
-            : "Blue";
-
-        attackingMovesRemaining = 0;
-        defendingMovesRemaining = 0;
-
-        currentTurn =
-            teamName;
+        return attacking
+            ? attackingMovesRemaining
+            : defendingMovesRemaining;
     }
 
-    public bool CanMovePlayer(
-        string teamName)
+    // One set-up move has been made
+    public void UseMove(bool attacking)
     {
-        if (!restartActive)
-            return false;
-
-        return currentTurn ==
-               teamName;
-    }
-
-    public void CompleteMove()
-    {
-        if (!restartActive)
-            return;
-
-        if (currentTurn ==
-            attackingTeam)
+        if (attacking)
         {
-            attackingMovesRemaining--;
-
-            Debug.Log(
-                attackingTeam +
-                " MOVES REMAINING = " +
-                attackingMovesRemaining
-            );
-
-            if (attackingMovesRemaining <= 0)
-            {
-                currentTurn =
-                    defendingTeam;
-
-                Debug.Log(
-                    defendingTeam +
-                    " DEFENSIVE MOVE"
-                );
-            }
+            attackingMovesRemaining =
+                Mathf.Max(0, attackingMovesRemaining - 1);
         }
         else
         {
-            defendingMovesRemaining--;
-
-            Debug.Log(
-                defendingTeam +
-                " MOVES REMAINING = " +
-                defendingMovesRemaining
-            );
-
-            if (defendingMovesRemaining <= 0)
-            {
-                Debug.Log(
-                    "RESTART READY TO TAKE"
-                );
-            }
+            defendingMovesRemaining =
+                Mathf.Max(0, defendingMovesRemaining - 1);
         }
+
+        Debug.Log(
+            (attacking ? attackingTeam : defendingTeam).ToUpper() +
+            " SET-UP MOVES LEFT = " +
+            MovesLeft(attacking));
+    }
+
+    // A team doesn't want any more set-up moves
+    public void EndMoves(bool attacking)
+    {
+        if (attacking)
+            attackingMovesRemaining = 0;
+        else
+            defendingMovesRemaining = 0;
+
+        Debug.Log(
+            (attacking ? attackingTeam : defendingTeam).ToUpper() +
+            " DONE SETTING UP");
     }
 
     public bool ReadyToTakeRestart()
@@ -204,8 +177,7 @@ public class RestartManager : MonoBehaviour
 
         attackingMovesRemaining = 0;
         defendingMovesRemaining = 0;
-
-        currentTurn = "";
+        MovesEach = 0;
 
         Debug.Log(
             "RESTART COMPLETE"

@@ -32,6 +32,10 @@ public class MatchManager : MonoBehaviour
     [Tooltip("Show a skippable replay after every goal")]
     public bool goalReplays = true;
 
+    [Header("Menus")]
+    [Tooltip("Skip the title and setup screens and go straight into a match with the last settings - handy when testing")]
+    public bool quickStart = false;
+
     [Header("Ball")]
     public Transform ball;
     public Transform centreSpot;
@@ -78,6 +82,30 @@ public class MatchManager : MonoBehaviour
         {
             gameObject.AddComponent<ReplayManager>();
         }
+
+        // The title screen, setup, pause and half/full time menus
+        if (!TryGetComponent(out MenuManager _))
+        {
+            gameObject.AddComponent<MenuManager>();
+        }
+
+        // The little footballers standing on the plates
+        if (!TryGetComponent(out PlayerFigures _))
+        {
+            gameObject.AddComponent<PlayerFigures>();
+        }
+
+        // The felt pitch, its markings, the table and the goals
+        if (!TryGetComponent(out PitchBuilder _))
+        {
+            gameObject.AddComponent<PitchBuilder>();
+        }
+
+        // The home club's ground round it
+        if (!TryGetComponent(out StadiumBuilder _))
+        {
+            gameObject.AddComponent<StadiumBuilder>();
+        }
     }
 
     private void Start()
@@ -100,6 +128,32 @@ public class MatchManager : MonoBehaviour
         {
             ballStartPosition = ball.position;
         }
+
+        // The menus start the match, after the title and setup screens
+        if (MenuManager.Instance != null)
+        {
+            clockRunning = false;
+            MenuManager.Instance.OnMatchReady();
+            return;
+        }
+
+        StartKickOff(firstHalfKickOff, null);
+    }
+
+    // Starts the match from the first whistle (the menus call this)
+    public void BeginMatch()
+    {
+        elapsedTime = 0f;
+        redScore = 0;
+        blueScore = 0;
+
+        UIManager.Instance?.
+            UpdateScoreboard(
+                redScore,
+                blueScore);
+
+        currentState = MatchState.FirstHalf;
+        clockRunning = true;
 
         StartKickOff(firstHalfKickOff, null);
     }
@@ -146,6 +200,62 @@ public class MatchManager : MonoBehaviour
             "KICK OFF - " +
             kickingTeam.ToString().ToUpper());
 
+        // The computer may change its formation first
+        string change = ComputerRethinks();
+
+        LineUp();
+
+        // The kicking team has the ball
+        if (TurnManager.Instance != null)
+        {
+            TurnManager.Instance.OnKickOff(kickingTeam);
+        }
+
+        RetroAudio.KickOffWhistle();
+
+        UIManager.Instance?.
+            ShowRestartBanner(
+                change ??
+                banner ??
+                "KICK OFF - " + Clubs.NameOf(kickingTeam));
+    }
+
+    // At each kick-off the computer looks at the score and the clock
+    // and may change its formation (see ComputerTactics). Returns the
+    // news for the banner, or null if it carries on as it was.
+    string ComputerRethinks()
+    {
+        TacticsManager tactics = TacticsManager.Instance;
+
+        if (tactics == null ||
+            !playAgainstComputer ||
+            !tactics.computerPicksOwn)
+        {
+            return null;
+        }
+
+        int ahead =
+            tactics.computerTeam == TeamTagging.Team.Red
+            ? redScore - blueScore
+            : blueScore - redScore;
+
+        if (!tactics.PickComputerFormation(ahead, PlayedFraction))
+            return null;
+
+        string formation =
+            TacticsManager.NameOf(tactics.computerFormation);
+
+        Debug.Log(
+            "COMPUTER SWITCHES TO " + formation);
+
+        return Clubs.NameOf(tactics.computerTeam) +
+               " SWITCH TO " + formation;
+    }
+
+    // Ball on the centre spot, both teams in formation and the keepers
+    // on their line. Also used behind the title screen.
+    public void LineUp()
+    {
         // Clear any throw-in, corner or goal kick
         // that was still being set up
         CancelRestarts();
@@ -194,16 +304,9 @@ public class MatchManager : MonoBehaviour
             keeper.ReturnToGoal();
         }
 
-        // The kicking team has the ball
-        if (TurnManager.Instance != null)
-        {
-            TurnManager.Instance.OnKickOff(kickingTeam);
-        }
-
-        UIManager.Instance?.
-            ShowRestartBanner(
-                banner ??
-                "KICK OFF - " + kickingTeam.ToString().ToUpper());
+        // Figures knocked round during play face the
+        // goal they attack again
+        PlayerFigure.FaceAllForward();
     }
 
     // A kick-off wipes out any restart that was half set
@@ -249,6 +352,14 @@ public class MatchManager : MonoBehaviour
             TurnManager.Instance.PauseTurns();
         }
 
+        RetroAudio.HalfTimeWhistle();
+
+        if (MenuManager.Instance != null)
+        {
+            MenuManager.Instance.ShowHalfTime();
+            return;
+        }
+
         UIManager.Instance?.
             ShowRestartBanner(
                 "HALF TIME");
@@ -269,10 +380,19 @@ public class MatchManager : MonoBehaviour
             TurnManager.Instance.PauseTurns();
         }
 
-        UIManager.Instance?.
-            ShowFullTime(
-                redScore,
-                blueScore);
+        RetroAudio.FullTimeWhistle();
+
+        if (MenuManager.Instance != null)
+        {
+            MenuManager.Instance.ShowFullTime();
+        }
+        else
+        {
+            UIManager.Instance?.
+                ShowFullTime(
+                    redScore,
+                    blueScore);
+        }
 
         Debug.Log(
             "FULL TIME - RED " + redScore +
@@ -346,6 +466,14 @@ public class MatchManager : MonoBehaviour
         GoalInProgress = true;
         clockRunning = false;
 
+        // The crowd goes wild
+        RetroAudio.Goal();
+
+        if (MenuManager.Instance != null)
+        {
+            MenuManager.Instance.ShowGoalSplash();
+        }
+
         float flickTime = Time.time;
 
         if (TurnManager.Instance != null)
@@ -383,6 +511,12 @@ public class MatchManager : MonoBehaviour
         return currentState == MatchState.FirstHalf ||
                currentState == MatchState.SecondHalf;
     }
+
+    // How much of the match has been played, 0 to 1
+    public float PlayedFraction =>
+        matchLengthMinutes > 0f
+        ? Mathf.Clamp01(elapsedTime / (matchLengthMinutes * 60f))
+        : 0f;
 
     public string GetMatchTime()
     {

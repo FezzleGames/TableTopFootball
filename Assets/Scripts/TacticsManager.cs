@@ -16,9 +16,35 @@ public class TacticsManager : MonoBehaviour
         F532
     }
 
+    // The chosen formation: yours against the computer, both
+    // sides' in a two-player match
     [Header("Current Formation")]
     public FormationType currentFormation =
         FormationType.F442;
+
+    // The computer picks its own formation (see ComputerTactics).
+    // The menus set these up for each match.
+    [Header("Computer's Own Formation")]
+    [Tooltip("The computer's side lines up in Computer Formation; Current Formation is then only the other side's")]
+    public bool computerPicksOwn = false;
+
+    public TeamTagging.Team computerTeam =
+        TeamTagging.Team.Red;
+
+    public FormationType computerFormation =
+        FormationType.F442;
+
+    [Tooltip("How boldly the computer lines up before a ball is kicked: 0 is five at the back, 3 is three up front")]
+    public float computerLean = 1.5f;
+
+    // The formations from the most defensive to the most attacking
+    public static readonly FormationType[] ByBoldness =
+    {
+        FormationType.F532,
+        FormationType.F442,
+        FormationType.F352,
+        FormationType.F433
+    };
 
     // =========================
     // 4-4-2
@@ -218,7 +244,12 @@ public class TacticsManager : MonoBehaviour
 
     string GetFormationName()
     {
-        switch (currentFormation)
+        return NameOf(currentFormation);
+    }
+
+    public static string NameOf(FormationType formation)
+    {
+        switch (formation)
         {
             case FormationType.F442:
                 return "4-4-2";
@@ -236,38 +267,85 @@ public class TacticsManager : MonoBehaviour
         return "4-4-2";
     }
 
+    // Each side lines up in its own formation: the chosen one,
+    // or the computer's pick for the computer's side
     public void ApplyCurrentFormation()
     {
-        switch (currentFormation)
-        {
-            case FormationType.F442:
-                ApplyFormation(
-                    blue442,
-                    red442,
-                    "4-4-2");
-                break;
+        FormationType blue =
+            FormationOf(TeamTagging.Team.Blue);
 
+        FormationType red =
+            FormationOf(TeamTagging.Team.Red);
+
+        ApplyFormation(
+            PositionsFor(blue, true),
+            PositionsFor(red, false),
+            "BLUE " + NameOf(blue) +
+            ", RED " + NameOf(red));
+    }
+
+    public FormationType FormationOf(TeamTagging.Team side)
+    {
+        return computerPicksOwn && side == computerTeam
+            ? computerFormation
+            : currentFormation;
+    }
+
+    Vector3[] PositionsFor(
+        FormationType formation,
+        bool blue)
+    {
+        switch (formation)
+        {
             case FormationType.F433:
-                ApplyFormation(
-                    blue433,
-                    red433,
-                    "4-3-3");
-                break;
+                return blue ? blue433 : red433;
 
             case FormationType.F352:
-                ApplyFormation(
-                    blue352,
-                    red352,
-                    "3-5-2");
-                break;
+                return blue ? blue352 : red352;
 
             case FormationType.F532:
-                ApplyFormation(
-                    blue532,
-                    red532,
-                    "5-3-2");
-                break;
+                return blue ? blue532 : red532;
         }
+
+        return blue ? blue442 : red442;
+    }
+
+    // ---------------- The computer's own formation ----------------
+
+    // Sets up the computer's side for a match and picks its formation
+    // for the first kick-off. picksOwn false: it uses the chosen
+    // formation too, as both sides do in a two-player match. Nobody
+    // moves until the teams next line up.
+    public void SetComputer(
+        bool picksOwn,
+        TeamTagging.Team team,
+        float lean)
+    {
+        computerPicksOwn = picksOwn;
+        computerTeam = team;
+        computerLean = lean;
+
+        PickComputerFormation(0, 0f);
+    }
+
+    // The computer thinks again at a kick-off, from the score (the
+    // goals it's ahead, negative when behind) and how much of the
+    // match has gone (0 to 1). Returns true if it changes formation.
+    public bool PickComputerFormation(
+        int goalsAhead,
+        float played)
+    {
+        FormationType pick =
+            ByBoldness[ComputerTactics.Boldness(
+                computerLean,
+                goalsAhead,
+                played)];
+
+        bool changed = pick != computerFormation;
+
+        computerFormation = pick;
+
+        return computerPicksOwn && changed;
     }
 
     void ApplyFormation(
@@ -317,7 +395,7 @@ public class TacticsManager : MonoBehaviour
 
         Debug.Log(
             formationName +
-            " FORMATION APPLIED");
+            " FORMATIONS APPLIED");
     }
 
     // Moves a player to their kick-off spot and stops them

@@ -34,6 +34,10 @@ public class PlayerFlick : MonoBehaviour
     public PlayerTurnTracker Tracker => turnTracker;
     public bool IsKeeper => keeperController != null;
     public bool HasTeam => teamTag != null;
+
+    // Picked to take a throw-in or corner (placed or not yet)
+    public bool IsRestartTaker =>
+        turnTracker != null && turnTracker.restartPositioningMode;
     public TeamTagging.Team Team =>
         teamTag != null ? teamTag.team : TeamTagging.Team.Red;
 
@@ -91,7 +95,8 @@ public class PlayerFlick : MonoBehaviour
              !TurnManager.Instance.CanHumanFlick(
                  teamTag.team,
                  IsKeeper,
-                 takingRestart || takingGoalKick)))
+                 takingRestart || takingGoalKick,
+                 IsRestartTaker)))
         {
             return;
         }
@@ -104,6 +109,14 @@ public class PlayerFlick : MonoBehaviour
     // Shows the aim arrow while dragging
     void Update()
     {
+        // A menu opened mid-aim (Esc to pause): forget this flick
+        if (flickArmed &&
+            MenuManager.Instance != null &&
+            MenuManager.Instance.IsMenuOpen)
+        {
+            flickArmed = false;
+        }
+
         if (!flickArmed ||
             !Input.GetMouseButton(0) ||
             gameCamera == null)
@@ -205,7 +218,8 @@ public class PlayerFlick : MonoBehaviour
              !TurnManager.Instance.CanFlick(
                  teamTag.team,
                  IsKeeper,
-                 takingRestart || takingGoalKick)))
+                 takingRestart || takingGoalKick,
+                 IsRestartTaker)))
         {
             return false;
         }
@@ -290,6 +304,21 @@ public class PlayerFlick : MonoBehaviour
             );
 
             turnTracker.CompleteRestart();
+
+            // A goal can't be scored straight from a throw-in:
+            // the ball keeps track until someone else touches it
+            if (RestartManager.Instance != null &&
+                RestartManager.Instance.currentRestart ==
+                RestartManager.RestartType.ThrowIn)
+            {
+                BallController ball =
+                    FindAnyObjectByType<BallController>();
+
+                if (ball != null)
+                {
+                    ball.ThrowInTaken(gameObject);
+                }
+            }
 
             if (RestartManager.Instance != null)
             {

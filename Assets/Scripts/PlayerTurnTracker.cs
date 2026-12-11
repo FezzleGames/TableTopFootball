@@ -77,15 +77,11 @@ public class PlayerTurnTracker : MonoBehaviour
         draggingPlayer = false;
         restartPositionLocked = true;
 
+        // Placing the taker isn't one of the set-up moves - those are
+        // flicks, counted by the turn system
         Debug.Log(
             gameObject.name +
             " RESTART POSITION LOCKED");
-
-        if (RestartManager.Instance != null)
-        {
-            RestartManager.Instance
-                .CompleteMove();
-        }
     }
 
     void Update()
